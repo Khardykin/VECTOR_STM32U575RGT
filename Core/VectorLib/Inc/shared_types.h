@@ -7,13 +7,13 @@
   *          (TIMER_RTC_*) с длительностями (TIME_RTC_*); типы обратного отсчёта
   *          DOWN_TIMER/DOWN_TIMER_RTC и volatile-экземпляры countdown_time/
   *          countdown_time_rtc (пишут Timer_Tick_1ms/1s из TIM3 1 кГц и RTC
-  *          wakeup 1 Гц - Vector_main.c, читают потоки); DEVICE_TURNED
-  *          (включён/выключен); COUNT_CHAN (10, решение автора v20); пороги
+  *          wakeup 1 Гц - main_vector.c, читают потоки); DEVICE_TURNED
+  *          (включён/выключен); COUNT_CHAN (10, решение автора); пороги
   *          батареи/LED по умолчанию (BAT_*_DEF, TIME_RTC_LED_STATE_*);
   *          SNS_CFG_Type_common/SNS_CFG - конфигурация прибора (хранится во
-  *          внешней flash, extstore cfg_save/cfg_load, v23 - области
+  *          внешней flash, extstore cfg_save/cfg_load, области
   *          SF_CONFIG_BASE/SF_CONFIG_DEFAULT); SNS_DevChan_Type/SNS_Dev_Type -
-  *          данные измерительных каналов (резерв под перенос модулей, v23).
+  *          данные измерительных каналов (резерв под перенос модулей).
   ******************************************************************************
   */
 #ifndef __SHARED_TYPES_H
@@ -67,15 +67,25 @@ typedef enum {
 	EN,
 }APPLICATIONLANGUAGE;
   
-// Состояние прибора
+// Состояние прибора (машина состояний автора, как в Avis).
+// СТАРТОВОЕ значение - DEVICE_TURNED_OFF_PRE_INIT: ни один поток НЕ входит в
+// рабочий цикл, пока Vector_Run_Pre_Init() не завершится и не выставит
+// DEVICE_TURNED_ON (в Avis эту роль играл device_turn_to_freertos).
+// Конкретно это закрывает стартовую гонку сверки календаря RTC (PLAN п.59):
+// receiver (Vector_Options_System) не может записать в календарь working_hours
+// ДО того, как Pre_Init перекрыл его значением RTC_ReadTime().
 typedef enum {
 	DEVICE_TURNED_ON = 0,	             			// Включен
 	DEVICE_TURNED_OFF,		                        // Выключен
+	DEVICE_TURNED_OFF_PRE_INIT,                     // Выключен: предварительная инициализация (старт; потоки ждут)
 	DEVICE_TURNED_ON_1,		                        // Включен, без индикации(звук, вибро..)Используется для прогрева и авт выкл.
 //    DEVICE_TURNED_SAVE_BATTERY_POWER,             // Включен, Используется для режима сохранения энергии
 //  DEVICE_TURNED_END,
 }DEVICE_TURNED;
   
+// Определение - main_vector.c. Старт: DEVICE_TURNED_OFF_PRE_INIT;
+// DEVICE_TURNED_ON - в конце Vector_Run_Pre_Init(); DEVICE_TURNED_OFF -
+// обработчик выключения (PLAN этап 6); DEVICE_TURNED_ON_1 - прогрев/авто-выкл.
 extern DEVICE_TURNED device_turn;
 
 //===========================================================================================================================
@@ -101,40 +111,31 @@ enum ST_GA_ERR
 //Для общего статусного байта ошибок, биты статуса ошибок
 enum ST_COMMON_ERR
 {
-  ST_COMMON_BIT_ERR_CALIB_INTERVAL = 0,                                         // бит 0 - Время калибровки(err) +
-  ST_COMMON_BIT_ERR_BUMP_INTERVAL,                                              // бит 1 - Время BUMP TEST(err) +
-  ST_COMMON_BIT_CRITICAL_LOW_BATTERY,                                           // бит 2 - Критично низкий заряд аккумулятора(err) +
-  ST_COMMON_BIT_ERR_NOP_1,                                                      // бит 3 -
-  ST_COMMON_BIT_ERR_STS4,                                                       // бит 4 - Ошибка микросхемы температуры
-  ST_COMMON_BIT_ERR_BLE,                                                      	// бит 5 - Ошибка микросхемы BLE
-  ST_COMMON_BIT_ERR_GPS,                                                      	// бит 6 - Ошибка микросхемы GPS
-  ST_COMMON_BIT_ERR_GSM,                                                      	// бит 7 - Ошибка микросхемы GSM
-  ST_COMMON_BIT_ERR_LORA,                                                      	// бит 8 - Ошибка микросхемы LORA
-  ST_COMMON_BIT_ERR_LCD, 														// бит 9 - Ошибкак LCD
-  ST_COMMON_BIT_CRITICAL_BATTERY,												// бит 10 - Критическое состояние батареи +
-  ST_COMMON_BIT_DEPAS,															// бит 11 - Статус депасивации
-  ST_COMMON_BIT_ERR_NOP_2,		           										// бит 12 -
+  ST_COMMON_BIT_CRITICAL_LOW_BATTERY,               // бит 2 - Критично низкий заряд аккумулятора(err) +
+  ST_COMMON_BIT_ERR_STS4,                           // бит 3 - Ошибка микросхемы температуры
+  ST_COMMON_BIT_ERR_NBIOT,                          // бит 4 - Ошибка NB Iot
+  ST_COMMON_BIT_ERR_BLE,                            // бит 5 - Ошибка BLE
+  ST_COMMON_BIT_ERR_GPS,                            // бит 6 - Ошибка GPS
+  ST_COMMON_BIT_ERR_GSM,                            // бит 7 - Ошибка GSM
+  ST_COMMON_BIT_ERR_LORA,                           // бит 8 - Ошибка LORA
+  ST_COMMON_BIT_ERR_LCD, 							// бит 9 - Ошибка LCD
+  ST_COMMON_BIT_CRITICAL_BATTERY,					// бит 10 - Критическое состояние батареи +
 };
 //--------------------------------------------------------------------------------------------------------------
 enum ST_COMMON
 {
-  ST_COMMON_BIT_BLOCK_SOUND = 0,                                                // бит 0  - Блокировка звука +
-  ST_COMMON_BIT_BLOCK_SOUND_LIMIT_CALIB,                                        // бит 1  - Блокировка звука до следующего включения прибора/перезагрузки
-  ST_COMMON_BIT_BLOCK_TURN_OFF,                                                 // бит 2  - Блокировка выключения прибора вне док станции +
-  ST_COMMON_BIT_BLOCK_CALIB,                                                    // бит 3  - Блокировка калибровки через меню +
-  ST_COMMON_BIT_NOP_1,                                                   		// бит 4  -
-  ST_COMMON_BIT_DATA_EXCHANGE,                                                  // бит 5  - Режим обмена данными +
-  ST_COMMON_BIT_BAT_CHARGE,                                                     // бит 6  - Режим зарядки устройства +
-  ST_COMMON_BIT_BUMP_TEST,                                                      // бит 7  - BUMP TEST(статус) +
-  ST_COMMON_BIT_BUMP_TEST_RUN,                                                  // бит 8  - Старт BUMP TEST +
-  ST_COMMON_BIT_TURN_LCD_UNIT,                                                  // бит 9  - Отображение единицы измерения
-  ST_COMMON_BIT_TURN_ON_BLE,                                                    // бит 10 - Включение BLE
-  ST_COMMON_BIT_TURN_STATE_RUN_LED,                                             // бит 11 - Включение green run led
-  ST_COMMON_BIT_TURN_TEST_SOUND, 												// бит 12 - Тест звука
-  ST_COMMON_BIT_TURN_ON_GPS,                                                    // бит 13 - Включение GPS
-  ST_COMMON_BIT_TURN_ON_GSM,                                                    // бит 14 - Включение GSM
-  ST_COMMON_BIT_TURN_ON_LORA,                                                   // бит 15 - Включение LORA
-  ST_COMMON_BIT_TURN_OFF = 31,                                                  // бит 31 - Прибор выключен(Не ведутся логи в режиме выключения)+
+  ST_COMMON_BIT_BLOCK_SOUND = 0,                    // бит 0  - Блокировка звука +
+  ST_COMMON_BIT_TURN_STATE_RUN_LED,                 // бит 1  - Включение green run led
+  ST_COMMON_BIT_DATA_EXCHANGE,                      // бит 2  - Режим обмена данными +
+  ST_COMMON_BIT_BAT_CHARGE,                         // бит 3  - Режим зарядки устройства +
+  ST_COMMON_BIT_TURN_ON_NBIOT,                 		// бит 4 - Включение NB Iot
+  ST_COMMON_BIT_TURN_ON_BLE, 						// бит 5 - Включение BLE
+  ST_COMMON_BIT_TURN_ON_GPS,                        // бит 6 - Включение GPS
+  ST_COMMON_BIT_TURN_ON_GSM,                        // бит 7 - Включение GSM
+  ST_COMMON_BIT_TURN_ON_LORA,                       // бит 8 - Включение LORA
+  ST_COMMON_BIT_SOS,                                // бит 9 - SOS (зеркало ST_LORA_BIT_SOS из ControlLora - «выходной мост» LoRa, п.65)
+  ST_COMMON_BIT_EVACUATION,                         // бит 10 - Эвакуация (зеркало ST_LORA_BIT_EVACUATION)
+  ST_COMMON_BIT_TURN_OFF = 31,                      // бит 31 - Прибор выключен(Не ведутся логи в режиме выключения)+
 };
 
 //===========================================================================================================================
@@ -175,6 +176,12 @@ typedef struct
 extern volatile Timer_variables 	timer;
 extern volatile DOWN_TIMER 			countdown_time;		 /* миллисекундные (TIM3 1 кГц)     */
 extern volatile DOWN_TIMER_RTC 		countdown_time_rtc;	 /* секундные (RTC wakeup 1 с)      */
+/* Текущий экран для слоя индикации: макросы IS_STATE_SCREEN()/
+   TO_GO_STATE_SCREEN() (shared_macros.h). Зеркало menu_status.screen: пишет
+   меню (Menu_Init/Menu_GoTo), читает LCD_Fill_Template (выбор экрана по
+   таблице scr_map). Экземпляр - main_vector.c (рядом с countdown_time, чтобы
+   ссылка линковалась и при CONFIG_DISPLAY=0).                                */
+extern volatile uint8_t state_screen;
 //--------------------------------------------------------------------------------------------------------------
 /* Длительности секундных таймеров, с: START_TIMER_RTC(TIMER_RTC_x, TIME_RTC_x).
    Значения стартовые - подберите под свои модули.                                  */
@@ -184,8 +191,23 @@ extern volatile DOWN_TIMER_RTC 		countdown_time_rtc;	 /* секундные (RTC
 #define TIME_RTC_LORA_DATA_INIT		(3u)
 #define TIME_RTC_LORA_DATA_SET		(120u)
 #define TIME_RTC_LORA_DATA_SLEEP	(60u)
+/* Держать питание/приём после принятого downlink (mac rx), с: окно RX2 +
+   запас; Lora_Receive() взводит TIMER_RTC_LORA_DATA_SLEEP этим значением. */
+#define TIME_RTC_LORA_DATA_SLEEP_AFTER_DL	(10u)
 #define TIME_RTC_LED_STATE_RUN_PULSE	(1u)	// пульс зеленого светодиода, с
 #define TIME_RTC_LED_STATE_RUN_PERIOD	(5u)	// период зеленого светодиода, с
+#define TIME_RTC_DISP_FLASHING_CHARGE	(1u)	// период мигания зарядки/ошибок на экране, с (Avis: TIME_RTC_DISP_FLASHING_ERR)
+/* Заставка/прогрев (SCREEN_START): сколько прибор стоит на стартовом экране до
+   перехода в рабочий режим (device_turn = DEVICE_TURNED_ON + SCREEN_MEASURE).
+   Таймер - TIMER_RTC_WARM, взводит Button_Run_Start() при включении прибора
+   (Menu_vector.c), проверяет Menu_Run(). В Avis этой паре соответствовал
+   TIME_RTC_WARM из Screen_status_flip/Warm_Screen_statuses.               */
+#define TIME_RTC_START				(6u)
+/* Чередование страницы измерений со строкой ошибки (режим MEAS_ERR), с: пока
+   error_queue_count != 0, LCD_MeasureScreen() раз в TIME_RTC_DISP_FLASHING_ERR
+   секунд показывает вместо текущей страницы ошибку (и обратно). Таймер -
+   TIMER_RTC_DISP_FLASHING_ERR («Таймер переключения ошибок на экране»).   */
+#define TIME_RTC_DISP_FLASHING_ERR	(3u)
 //--------------------------------------------------------------------------------------------------------------
 /* Пороги сигнализации батареи, мВ (Li-ion) - заводские значения DefaultConfig(). */
 #define BAT_MAX_DEF				(4200u)
@@ -197,18 +219,54 @@ extern volatile DOWN_TIMER_RTC 		countdown_time_rtc;	 /* секундные (RTC
 #define BAT_LIM_2_DEF			(3400u)
 #define BAT_LIM_1               (Sns_Cfg_struct.Config_common.battery_charge_volt_lim_1)//
 #define BAT_LIM_2               (Sns_Cfg_struct.Config_common.battery_charge_volt_lim_2)//
+#define DEL_BAT_PERCENT         (100.0/(BAT_MAX - BAT_MIN))
+#define BAT_LIM_PERCENT(x)		((uint16_t)(x - BAT_MIN)*DEL_BAT_PERCENT)
 //--------------------------------------------------------------------------------------------------------------
-/* Данные измерительных каналов (добавлено автором, v23) - РЕЗЕРВ под перенос
+/* Данные измерительных каналов (добавлено автором) - РЕЗЕРВ под перенос
    модели каналов с другого прибора (Avis/газоанализатор): экземпляр пока не
    создан. SNS_DevChan_Type - ОДИН канал (номер, настройки, формула газа,
    ошибки/пороги, концентрация), SNS_Dev_Type - свод устройства:
    Sensor[COUNT_CHAN] + общие статусы/батарея/версии. Понадобятся модулям
    измерения и слою индикации TFT_indicator.c (PLAN.md п.29, этапы 3-4);
    до тех пор в SNS_CFG и во flash не участвуют.                            */
+// Биты Setting канала (авторские, из Avis DeviceSetting). Setting_channel по
+// BLE - 2 БАЙТА (решение автора, п.65): биты 8..12 в u8 не помещались,
+// SNS_DevChan_Type.Setting расширен до uint16.
+enum DEVICE_SETTING_CHAN
+{
+	BIT_SET_EC_SENSOR     = 8,
+	BIT_SET_OXYGEN_SENSOR = 9,
+	BIT_SET_FID_SENSOR    = 10,
+	BIT_SET_UART_SENSOR   = 11,
+	BIT_SET_TK_SENSOR     = 12,
+};
+
+//--------------------------------------------------------------------------------------------------------------
+// Единицы измерения и дискретизация канала (авторские маски из Avis): в
+// Setting ДВЕ пары полей - «основная» (BASIC: единицы биты 2-3, дискретность
+// биты 6-7) и «дисплейная» (DISP: единицы биты 0-1, дискретность биты 4-5).
+#define MEASURE_CONC_PPM        (0)                     // Измерения в ppm
+#define MEASURE_CONC_MG_M3      (1)                     // Измерения в мг/м3
+#define MEASURE_CONC_NKPR       (2)                     // Измерения в НКПР
+#define MEASURE_CONC_OB_D       (3)                     // Измерения в об/д
+//--------------------------------------------------------------------------------------------------------------
+#define MEASURE_MASK            (0x0003)                // Маска измерений (DISP)
+#define MEASURE_DISK            (0x0030)                // Маска дискретизации (DISP)
+#define OFFSET_DISK             (4)                     // Смещение маски дискретизации
+#define MEASURE_OFFSET_BASIC    (2)                     // Смещение маски основной единицы измерения
+#define MEASURE_MASK_BASIC      (0x000C)                // Маска измерений (BASIC)
+#define MEASURE_DISK_BASIC      (0x00C0)                // Маска дискретизации (BASIC)
+
+// Селектор пары полей для calculating_the_discreteness (в Avis - num1).
+enum {
+	MEASURE_SEL_BASIC = 0,      // основная единица/дискретность (RF/журнал/пороги)
+	MEASURE_SEL_DISP  = 1,      // дисплейная (индикация)
+};
+
 typedef struct//
 {
 	uint8_t           	channel;
-	uint8_t 	        Setting;
+	uint16_t	        Setting;													// DEVICE_SETTING_CHAN + MEASURE_* (2 байта по BLE, решение автора)
 	uint16_t			num_formula_gas;										// Номер формулы газа
 	uint32_t            StateErr;                                               // Ошибки, пороги
 	float               ConcentrationVal;                                       // Концентрация
@@ -226,27 +284,92 @@ typedef struct//
 }SNS_Dev_Type;
 extern SNS_Dev_Type		Connected_device;
 
+//--------------------------------------------------------------------------------------------------------------
+// Функция перевода вывода дискретности по настройкам (авторская, из Avis
+// Avis_Menu_Functionality.c; сигнатура адаптирована: вместо SNS_CFG_Type* -
+// слово Setting канала, вместо num1 - селектор MEASURE_SEL_*). Возврат:
+// 1/10/100/1000; 0 = степень вне диапазона (невалидные биты дискретности).
+// ОПРЕДЕЛЕНИЕ - shared_types.c (замечание автора: функции в .h не держим -
+// в заголовке остаётся только прототип).
+extern uint16_t calculating_the_discreteness(uint16_t device_setting, uint16_t sel);
+
+//--------------------------------------------------------------------------------------------------------------
+/* ТЕЛЕМЕТРИЯ BLE-ОКРУЖЕНИЯ - хранилище данных, которые BLE-модуль читает
+   из эфира и которые затем уходят в КОНТЕЙНЕРНЫЕ блоки LoRa v4
+   (Mirax-Lora-protocol-v4.md пп. 4.6-4.7) и в TYPE_STATIC (п. 6):
+   - beacons[]  -> блок BLEBeacons (бит 8 ContainerMask): видимые маяки нашей
+     инфраструктуры (ShortID из рекламы + RSSI + состояние заряда); раскладка
+     ble_beacon_t БАЙТ-В-БАЙТ как ble_beacon_t LoRa v4 (4 байта);
+   - ppe[]      -> блок PPE (бит 7): единицы СИЗ (тип/серийник для TYPE_STATIC,
+     присутствие и заряд для динамики);
+   - gas_*      -> секция под-устройства AVIS (SUB_TYPE_GAS): признак "данные
+     свежие" и серийник (0 = legacy-пакет Avis без серийника).
+   Заполняет Ble_vector.c (CONFIG_BLE), читает Lora_S7678S.c (CONFIG_LORA) -
+   поэтому типы/экземпляр живут ЗДЕСЬ, вне обоих CONFIG. Экземпляр -
+   main_vector.c. Свежесть: потребитель сравнивает *_ms (GetTick, мс) с
+   BLE_TELEMETRY_TTL_MS. Протокол BLE - docs/Mirax-Ble-protocol-v1.md.       */
+#define BLE_BEACONS_MAX		(16u)	// маяков в хранителе (ограничение блока LoRa)
+#define BLE_PPE_MAX			(8u)	// единиц СИЗ (LoRa v4: PresenceMask 8 бит)
+#define BLE_TELEMETRY_TTL_MS	(300000u)	// 5 мин: данные старше - не свежие
+
+typedef struct
+{
+	uint16_t	ShortID;	// короткий ID маяка из рекламы (minor/instance)
+	int8_t		Rssi;		// уровень сигнала, дБм
+	uint8_t		Battery;	// заряд маяка: 0 разряжен, 1 предупреждение, 2 норма
+} __attribute__ ((__packed__)) ble_beacon_t;	// 4 байта = ble_beacon_t LoRa v4
+
+typedef struct
+{
+	uint8_t		PpeType;	// тип СИЗ (LoRa v4 приложение: 0 каска, 1 привязь...)
+	uint16_t	Serial;		// заводской идентификатор единицы (для TYPE_STATIC)
+	uint8_t		Charge;		// заряд: 0 разряжен, 1 предупреждение, 2 норма
+	int8_t		Rssi;		// уровень сигнала, дБм
+	uint8_t		Present;	// 1 = метка видна сейчас (присутствует/надета)
+} __attribute__ ((__packed__)) ble_ppe_item_t;
+
+typedef struct
+{
+	ble_beacon_t	beacons[BLE_BEACONS_MAX];	// видимые маяки (пакет BLE_PKT_BEACONS)
+	uint8_t			beacon_count;
+	uint32_t		beacon_ms;					// GetTick() последнего обновления
+	ble_ppe_item_t	ppe[BLE_PPE_MAX];			// единицы СИЗ (пакет BLE_PKT_PPE)
+	uint8_t			ppe_count;
+	uint32_t		ppe_ms;
+	uint8_t			gas_online;					// 1 = AVIS подключён/данные свежие
+	uint32_t		gas_ms;						// GetTick() последнего пакета AVIS
+	uint16_t		gas_serial;					// серийник AVIS (0 = legacy, TODO)
+	/* --- браслет (пульсометр) -------------------------------------------------
+	   В BLE-протоколе v1 это DevType 3 (п.5: таблица MAC задаётся конфигуратором,
+	   приём - MSDGETALL/ADV), а Ble_vector.c пока разбирает GAS/SUBDEV/BEACONS/
+	   PPE/AGG, то есть транспорт браслета ещё не реализован. Поля заведены, чтобы
+	   статус «Нет браслета» (Alert_vector) заработал сразу, как только появится
+	   парсер: достаточно обновлять bracelet_online/bracelet_ms при приёме пакета. */
+	uint8_t			bracelet_online;			// 1 = браслет на связи (данные свежие)
+	uint32_t		bracelet_ms;					// GetTick() последнего пакета браслета
+	uint16_t		bracelet_serial;			// серийный номер браслета
+	uint8_t			bracelet_battery;			// заряд, % (0xFF = нет данных)
+} BLE_TELEMETRY;
+extern BLE_TELEMETRY		Ble_telemetry;
+
 typedef struct//
 {
-	/* --- журнал и режимы работы (использует Config_save_read.c) */
-	uint32_t              CurrentAddrFile;                                        // журнал: логический счётчик записей
-	uint32_t              BegginAddrFile;                                         // журнал: начало доступного диапазона
-	uint8_t               ArchiveRecording;                                       // 1 = запись архива разрешена
-	uint16_t              Archiveinterval;                                        // (мин<<8)|с - период архива, как в Avis
+	/* --- журнал (использует Config_save_read.c) */
+	uint32_t            CurrentAddrFile;                                        // журнал: логический счётчик записей
+	uint32_t            BegginAddrFile;                                         // журнал: начало доступного диапазона
+	uint8_t             ArchiveRecording;                                       // 1 = запись архива разрешена
+	uint16_t            Archiveinterval;                                        // (мин<<8)|с - период архива, как в Avis
 }SNS_Archive_Type;
 
 typedef struct//
 {
 	  volatile  uint32_t    working_hours;      // ЧАСЫ (время), секунды: +1 каждый секундный такт
-	                                            // (Timer_Tick_1s от RTC); сохраняются/грузятся вместе
-	                                            // с SNS_CFG; при сбросе к заводским СОХРАНЯЮТСЯ (v24)
-	  uint32_t              working_hours_offset;// сдвиг часового пояса (уточнение автора v24: это
-	                                            // СМЕЩЕНИЕ, а не часы; в журнал Event_log.working_hours
-	                                            // пишется как offset + working_hours)
+	  uint32_t              working_hours_offset;// сдвиг часового пояса СМЕЩЕНИЕ, а не часы
 }SNS_Working_Type;
 
 typedef struct//
-{   
+{
+	uint16_t			Build_type;
   uint32_t              State;                                                  // Состояние системы(Общий)
   uint32_t              StateErr;                                               // Ошибки
 
@@ -271,7 +394,20 @@ typedef struct//
   uint16_t				Lora_dr_rx2;
 
   uint16_t				current_build_type;
-  uint16_t              Reserve[10];
+
+  /* --- НЕПОДВИЖНОСТЬ (обездвиженность) и ОЖИДАЕМЫЕ УСТРОЙСТВА КОМПЛЕКТА ---
+     Поля взяты ИЗ Reserve[10] (было 10, осталось 4) - размер SNS_CFG и
+     раскладка CRC НЕ изменились, старый конфиг во flash читается как прежде
+     (в сохранённом Reserve лежали нули = «функция выключена» -> дефолты
+     проставит DefaultConfig только при первом пуске/сбросе к заводским).
+     Настраиваются конфигуратором/меню (экран настроек - TODO автора).      */
+  uint16_t              Immobility_Enable;      // 1 = функция «Обездвиженность» включена (Alert_vector)
+  uint16_t              Immobility_Window_s;    // сек без движения -> статус «неподвижность» + индикация
+  uint16_t              Immobility_PreAlarm_s;  // сек на реакцию сотрудника; истекло -> инцидент на сервер
+  uint16_t              Immobility_Ths_mg;      // порог движения, мг (0 = ALERT_MOTION_THS_MG_DEF)
+  uint16_t              Devices_Expected;       // маска ALERT_DEV_EXPECT_*: СИЗ/ГА/браслет в настройках трекера
+  uint16_t              Alert_Flags;            // биты ALERT_CFG_*: мастер-режим, звук при неподвижности
+  uint16_t              Reserve[4];
 }SNS_CFG_Type_common; //Общая струкрутра для сенсоров
 
 typedef struct

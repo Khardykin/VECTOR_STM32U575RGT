@@ -22,7 +22,7 @@
 #include "stm32u5xx_it.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "Vector_main.h"
+#include "main_vector.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -83,7 +83,7 @@ extern TIM_HandleTypeDef htim6;
 //===========================================================================================================================
 /* Такты прибора (timer, countdown_time, countdown_time_rtc) и их обслуживание
    (Countdown_Timer, Countdown_Timer_Rtc, Clear_Timer_Rtc, Timer_Tick_1ms/1s)
-   живут в Vector_main.c - здесь только вызов из колбэка RTC.                    */
+   живут в main_vector.c - здесь только вызов из колбэка RTC.                    */
 //===========================================================================================================================
 // Callback RTC (wakeup, 1 с)
 void HAL_RTCEx_WakeUpTimerEventCallback(RTC_HandleTypeDef *hrtc)
@@ -328,7 +328,7 @@ void EXTI1_IRQHandler(void)
   /* USER CODE BEGIN EXTI1_IRQn 0 */
 
   /* USER CODE END EXTI1_IRQn 0 */
-  HAL_GPIO_EXTI_IRQHandler(BUTTON_1_Pin);
+  HAL_GPIO_EXTI_IRQHandler(BUTTON_3_Pin);
   /* USER CODE BEGIN EXTI1_IRQn 1 */
 
   /* USER CODE END EXTI1_IRQn 1 */
@@ -342,7 +342,7 @@ void EXTI2_IRQHandler(void)
   /* USER CODE BEGIN EXTI2_IRQn 0 */
 
   /* USER CODE END EXTI2_IRQn 0 */
-  HAL_GPIO_EXTI_IRQHandler(BUTTON_2_Pin);
+  HAL_GPIO_EXTI_IRQHandler(BUTTON_1_Pin);
   /* USER CODE BEGIN EXTI2_IRQn 1 */
 
   /* USER CODE END EXTI2_IRQn 1 */
@@ -356,10 +356,38 @@ void EXTI3_IRQHandler(void)
   /* USER CODE BEGIN EXTI3_IRQn 0 */
 
   /* USER CODE END EXTI3_IRQn 0 */
-  HAL_GPIO_EXTI_IRQHandler(BUTTON_3_Pin);
+  HAL_GPIO_EXTI_IRQHandler(BUTTON_2_Pin);
   /* USER CODE BEGIN EXTI3_IRQn 1 */
 
   /* USER CODE END EXTI3_IRQn 1 */
+}
+
+/**
+  * @brief This function handles EXTI Line8 interrupt.
+  */
+void EXTI8_IRQHandler(void)
+{
+  /* USER CODE BEGIN EXTI8_IRQn 0 */
+
+  /* USER CODE END EXTI8_IRQn 0 */
+  HAL_GPIO_EXTI_IRQHandler(CHARGE_STATE_Pin);
+  /* USER CODE BEGIN EXTI8_IRQn 1 */
+
+  /* USER CODE END EXTI8_IRQn 1 */
+}
+
+/**
+  * @brief This function handles EXTI Line11 interrupt.
+  */
+void EXTI11_IRQHandler(void)
+{
+  /* USER CODE BEGIN EXTI11_IRQn 0 */
+
+  /* USER CODE END EXTI11_IRQn 0 */
+  HAL_GPIO_EXTI_IRQHandler(ACCEL_INT_Pin);
+  /* USER CODE BEGIN EXTI11_IRQn 1 */
+
+  /* USER CODE END EXTI11_IRQn 1 */
 }
 
 /**
@@ -485,12 +513,28 @@ void USART3_IRQHandler(void)
   /* USER CODE BEGIN USART3_IRQn 0 */
 	uint8_t data_uart = 0;
 	if (UART_IRQReceive(&huart3, &data_uart)){
+		add_to_buffer(&InputBuffer[TYPE_USART], data_uart);
 #if BLE_DEBUG
-		USART_DEBUG.Instance->TDR = data_uart;
+		huart3.Instance->TDR = data_uart;
 #endif
-#if CONFIG_BLE
-			add_to_buffer(&InputBuffer[TYPE_BLE], data_uart);
+#if LTE_DEBUG
+		huart2.Instance->TDR = data_uart;
 #endif
+#if LORA_DEBUG
+		huart4.Instance->TDR = data_uart;
+#endif
+//		buffer_uart[TYPE_USART].TimeRX = TIME_OUT_UART;
+#if CONFIG_UART
+//		SET_STATUS_COMMON_BIT(ST_COMMON_BIT_DATA_EXCHANGE);
+//		timer_end_data_exchange = TIME_END_DATA_EXCHANGE;                       // Запуск таймера автоматического окончания режима передачи данных
+//		START_TIMER_RTC(TIMER_RTC_UART_RX_WAKE_UP, TIME_RTC_UART_RX_WAKE_UP);	// Запуск таймера на вход в сон, когда передача не активна, но включена
+#endif
+//#if BLE_DEBUG
+//		USART_DEBUG.Instance->TDR = data_uart;
+//#endif
+//#if CONFIG_BLE
+//			add_to_buffer(&InputBuffer[TYPE_BLE], data_uart);
+//#endif
 	}
 	else{
   /* USER CODE END USART3_IRQn 0 */
@@ -508,19 +552,25 @@ void UART4_IRQHandler(void)
   /* USER CODE BEGIN UART4_IRQn 0 */
 	uint8_t data_uart = 0;
 	if (UART_IRQReceive(&huart4, &data_uart)){
-		add_to_buffer(&InputBuffer[TYPE_USART], data_uart);
-#if BLE_DEBUG
+#if LORA_DEBUG
 		huart3.Instance->TDR = data_uart;
 #endif
-#if LTE_DEBUG
-		huart2.Instance->TDR = data_uart;
+#if CONFIG_LORA
+		add_to_buffer(&InputBuffer[TYPE_LORA], data_uart);
 #endif
-//		buffer_uart[TYPE_USART].TimeRX = TIME_OUT_UART;
-#if CONFIG_UART
-//		SET_STATUS_COMMON_BIT(ST_COMMON_BIT_DATA_EXCHANGE);
-//		timer_end_data_exchange = TIME_END_DATA_EXCHANGE;                       // Запуск таймера автоматического окончания режима передачи данных
-//		START_TIMER_RTC(TIMER_RTC_UART_RX_WAKE_UP, TIME_RTC_UART_RX_WAKE_UP);	// Запуск таймера на вход в сон, когда передача не активна, но включена
-#endif
+//		add_to_buffer(&InputBuffer[TYPE_USART], data_uart);
+//#if BLE_DEBUG
+//		huart3.Instance->TDR = data_uart;
+//#endif
+//#if LTE_DEBUG
+//		huart2.Instance->TDR = data_uart;
+//#endif
+////		buffer_uart[TYPE_USART].TimeRX = TIME_OUT_UART;
+//#if CONFIG_UART
+////		SET_STATUS_COMMON_BIT(ST_COMMON_BIT_DATA_EXCHANGE);
+////		timer_end_data_exchange = TIME_END_DATA_EXCHANGE;                       // Запуск таймера автоматического окончания режима передачи данных
+////		START_TIMER_RTC(TIMER_RTC_UART_RX_WAKE_UP, TIME_RTC_UART_RX_WAKE_UP);	// Запуск таймера на вход в сон, когда передача не активна, но включена
+//#endif
 	}
 	else{
   /* USER CODE END UART4_IRQn 0 */

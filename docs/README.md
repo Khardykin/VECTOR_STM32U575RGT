@@ -1,6 +1,6 @@
 # Документация
 
-Пять документов. Всё остальное — в `archive/` (история, можно не читать);
+Основные документы и спецификации протоколов — в таблице. Всё остальное — в `archive/` (история, можно не читать);
 в git папки `docs/archive/` нет — две строки ниже описывают файлы, которых в
 репозитории нет (см. PLAN.md п.42).
 
@@ -11,6 +11,9 @@
 | **[AUDIO.md](AUDIO.md)** | **запустить звук**: качество 44.1 кГц/16 бит, стриминг через circular DMA, индексы/очередь/повтор, API, набор звуков, пересборка образа, диагностика «звука нет» |
 | **[LVGL.md](LVGL.md)** | **включить графику**: LVGL 9.2 + SquareLine Studio, где что лежит, `lv_conf.h`, порт дисплея и поток LVGL, порядок байт RGB565, переводы `lv_i18n`, чек-лист |
 | **[SYSTEM.md](SYSTEM.md)** | понять устройство проекта: слои кода, контексты (init/поток/ISR), цепочки вызовов, IRQ, время (только тик ThreadX), лог, **что настраивать в CubeMX** (раздел 9) |
+| **[Mirax-Lora-protocol-v4.md](Mirax-Lora-protocol-v4.md)** | **протокол LoRaWAN MIRAX v4** (спецификация автора): трекер агрегирует комплект — контейнерные блоки (среда/движение/СИЗ/BLE-маяки/журнал) + секции под-устройств (AVIS, пульсометр), ControlLora16/EVACUATION, TYPE_STATIC v4, downlink с текстовым Message |
+| **[Mirax-Ble-protocol-v1.md](Mirax-Ble-protocol-v1.md)** | **протокол обмена BLE v1**: комплект (маяки/СИЗ/браслет/AVIS) вещает рекламу без MAC и Header в payload; модуль MK01 фильтрует эфир по таблице MAC-слотов и хранит кэш (payload+RSSI+возраст); AT-команды MCU↔модуль (`MACSET`, bulk `MSDGETALL`/по слоту `MSDGET`, мост конфигуратора `+MBUS:`/`MBUSRSP` под Modbus RTU); маппинг данных в блоки LoRa v4 и правило «несвежие данные в пакет не входят» |
+| **[ARCHITECTURE.md](ARCHITECTURE.md)** + `architecture.svg` | **блок-схема кода картинкой и таблицами**: потоки и чем они управляют, IRQ, периферия, карта памяти, сквозные цепочки и **список блоков, которых ещё нет** |
 | `archive/FIX_REPORT.md` | история правок: разбор «зависания» в `tx_semaphore_get`, SPI-DMA, что проверено и причиной НЕ является. **Файла нет в репозитории** |
 | `archive/AUDIO_MAP.md` | исторический справочник по фазам разработки. **Файла нет в репозитории** |
 
@@ -93,18 +96,21 @@ Factory-переключателей (`VECTOR_AUDIO_FACTORY_*`) больше н�
 |---|---|---|
 | `VECTOR_SPI_DMA` | `1` | большие чтения внешней flash по DMA (с автооткатом на опрос) |
 | `VECTOR_SPI_DMA_MIN_LEN` / `_CHUNK` / `_TMO_MS` | `1024` / `32768` / `250` | порог, размер куска, таймаут куска |
-| `VECTOR_EXT_LOCK_READ_MS` / `_WRITE_MS` | `250` / `0` | ожидание мьютекса внешней flash: чтения (ограниченно) / записи (0 = try-lock, занято → `EXT_BUSY`, повтор позже). Стирания под звук откладываются — «окно тишины» (v22) |
+| `VECTOR_EXT_LOCK_READ_MS` / `_WRITE_MS` | `250` / `0` | ожидание мьютекса внешней flash: чтения (ограниченно) / записи (0 = try-lock, занято → `EXT_BUSY`, повтор позже). Стирания под звук откладываются — «окно тишины» |
 | `VECTOR_DBG_FREEZE_TICK` | `1` | замораживать тайм-базу HAL (TIM6), пока ядро стоит под отладчиком |
 
-### Потоки прибора (`Core/VectorLib/Src/Vector_main.c`)
+### Потоки прибора (`Core/VectorLib/Src/main_vector.c`)
 
 | Макрос | По умолчанию | Смысл |
 |---|---|---|
 | `VECTOR_TASKS_ENABLE` | `1` | `0` = потоки прибора не создаются, вызовы вырождаются в макросы |
 | `VECTOR_TASKS_RECEIVER_PRIORITY` / `_STACK` | `12` / `2048` | поток приёма/парсинга UART (Audio = 10, LVGL = 15) |
 | `VECTOR_TASKS_RECEIVER_DELAY_MS` | `10` | пауза между проходами потока приёма (тик RTOS = 10 мс) |
-| `VECTOR_TASKS_MEASURE_PRIORITY` / `_STACK` | `13` / `4096` | поток периодики прибора |
+| `VECTOR_TASKS_MEASURE_PRIORITY` / `_STACK` | `13` / `4096` | поток периодики прибора (+ `Vector_Options_System()` каждый проход) |
 | `VECTOR_TASKS_MEASURE_DELAY_MS` | `50` | пауза между проходами потока измерений |
+| `VECTOR_TASKS_BLE_PRIORITY` / `_STACK` / `_DELAY_MS` | `11` / `2048` / `5` | поток «BLE Task» — создаётся только при `CONFIG_BLE`: `Ble_Run()` + `Ble_Receive()` (заглушка) |
+| `VECTOR_TASKS_LORA_PRIORITY` / `_STACK` / `_DELAY_MS` | `12` / `2048` / `10` | поток «LoRa Task» — только при `CONFIG_LORA`: `Lora_Run()` (приём `Lora_Receive()` — в receiver) |
+| `VECTOR_TASKS_LTE_PRIORITY` / `_STACK` / `_DELAY_MS` | `12` / `2048` / `50` | поток «LTE Task» — только при `CONFIG_G4`: `Lte_Run()` (приём `Lte_Receive()` — в receiver); NB-IoT добавится аналогично |
 
 ### Экран TFT (ST7789P3 172×320, SPI2 + DMA) и датчики
 
@@ -115,7 +121,7 @@ Factory-переключателей (`VECTOR_AUDIO_FACTORY_*`) больше н�
 | `VECTOR_LCD_SPI_TIMEOUT_MS` | `200` | таймаут передачи и ожидания свободного порта экрана |
 | `VECTOR_SCREEN_ROTATION` | `1` | крутить экран по 6D-ориентации LIS3DH (`ACCEL_INT`, PC11) |
 | `VECTOR_BME_CALIBRATION` | `0` | калибровка температуры BME280 с записью во flash (пока выключена) |
-| `CONFIG_TYPE_LCD_TFT` / `CONFIG_MODEL_LCD` | `1` / `0` | в `config_device.h`: 0 = экран выкл, 1 = драйвер панели TFT, 2 = слой индикации Avis (v24); 0 = ST7789P3 172×320 |
+| `CONFIG_TYPE_LCD_TFT` / `CONFIG_MODEL_LCD` | `1` / `0` | в `config_device.h`: 0 = экран выкл, 1 = драйвер панели TFT, 2 = слой индикации Avis; 0 = ST7789P3 172×320 |
 | `CONFIG_BME` / `CONFIG_LIS3DH` / `CONFIG_MAX17048` / `CONFIG_GPS` | `1` | в `config_device.h`: микросхема компилируется и опрашивается |
 
 Модули внутри потока закрыты своими `CONFIG_*` из `config_device.h`: `CONFIG_UART` (COM),
@@ -139,7 +145,7 @@ Factory-переключателей (`VECTOR_AUDIO_FACTORY_*`) больше н�
 | `START_TIMER_RTC` / `TEST_TIMER_RTC` / `RESET_TIMER_RTC` | 1 с | то, что должно идти и во сне: период передачи LoRa/BLE, мото-часы (`countdown_time_rtc[]`, ID — `TIMER_RTC_*`, длительности — `TIME_RTC_*`) |
 | `RTC wakeup` | 1 с | источник секундного такта: `HAL_RTCEx_WakeUpTimerEventCallback` → `Timer_Tick_1s()` |
 
-Обслуживание таймеров целиком в `Vector_main.c`: `Timer_Tick_1ms()` зовётся из
+Обслуживание таймеров целиком в `main_vector.c`: `Timer_Tick_1ms()` зовётся из
 `main.c` (`HAL_TIM_PeriodElapsedCallback`, ветка TIM3), `Timer_Tick_1s()` — из
 `stm32u5xx_it.c` (колбэк RTC); в CubeMX-файлах по одной строке. Экземпляры
 `timer`, `countdown_time`, `countdown_time_rtc` — `volatile`, объявления в
@@ -165,13 +171,17 @@ Factory-переключателей (`VECTOR_AUDIO_FACTORY_*`) больше н�
 * Строки лога — только ASCII (латиница), иначе в терминале CP1251 кракозябры.
 * Внешнюю flash из прошивки — только через `extstore` (`ext_read/ext_write/
   ext_erase_sector`); образ SOUNDS целиком принадлежит программатору.
-* Конфигурация прибора и журнал событий — `Config_save_read.c` (v21):
+* Конфигурация прибора и журнал событий — `Config_save_read.c`:
   `SNS_CFG` → `cfg_save/cfg_load` (страница с несколькими копиями записей,
-  CRC; v23 — явный `addr` области: рабочий конфиг 0x400000, заводской
-  0x401000), журнал → `log_append` (кольцо LOG 0x402000..); заводские данные
+  CRC; явный `addr` области: рабочий конфиг 0x400000, заводской
+  0x401000), журнал → кольцо LOG 0x402000, 2 МБ (слоты 64 Б,
+  `log_read`/`log_find_by_time`), указатели архива
+  `Config_archive.CurrentAddrFile/BegginAddrFile` → отдельная страница-кольцо
+  LOG_PTR 0x602000 (сохранение после каждой записи журнала —
+  `log_ptr_save/load`); заводские данные
   (калибровка/бренд/AppKey) — внутренняя flash, страница 0x080FE000
   (`.ld`: FLASH 1016K).
   Писать во flash можно только из потока `Measure Task`
   (`Vector_Run_Pre_Init` / `Vector_RunFlashMemory`) и только в «окно тишины»:
   пока звучит звук, запись откладывается (флаги живут), стирания не стартуют
-  (v22, `EXT_BUSY` → повтор на следующем проходе).
+  (`EXT_BUSY` → повтор на следующем проходе).

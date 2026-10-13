@@ -1,7 +1,7 @@
 /**
   ******************************************************************************
   * @file    buffer.c
-  * @brief   Кольцевые буферы приёма/передачи: реализация (v11, файл автора)
+  * @brief Кольцевые буферы приёма/передачи: реализация (файл автора)
   *
   *          Экземпляры InputBuffer[TYPE_USART_COUNT] (типы - buffer.h).
   *          Строгий SPSC: add_to_buffer() - только из ISR UART (владеет end,
@@ -9,24 +9,24 @@
   *          только из Receiver Task (владеет begin); метки volatile,
   *          заворачиваются по BUFFER_LENGTH, маскирование прерываний не нужно
   *          (16-битные доступы атомарны). receive_buffer() читает end одним
-  *          снимком и НЕ обнуляет чужие метки (гонка v11 исправлена).
+  *          снимком и НЕ обнуляет чужие метки (гонка исправлена).
   *          transmit_buffer() - пакет по типу порта (проверки NULL/Size/типа,
   *          пакет длиннее буфера отбрасывается целиком; для BLE/LoRa нужны
   *          USART_BLE/USART_RF в main.h - PLAN.md п.13).
   ******************************************************************************
   */
-#include "Vector_main.h"
+#include "main_vector.h"
 
 #include <string.h>   /* memcpy: каждый .c несёт свои include сам */
 
 #if (DMA_USART == 1)
 //	#include "gpdma.h"
-#endif
-T_Buffer InputBuffer[TYPE_USART_COUNT] = {0}; //Буфер приема по usart
 /* Секция .sram4 объявлена в STM32U575RGTX_FLASH.ld / _RAM.ld (>SRAM4, 16 КБ
    @0x28000000). Такт SRAM4 включает Vector_Run_Board_Init(): __HAL_RCC_SRAM4_CLK_ENABLE().
    Пока DMA_USART == 0 массив не используется (передача опросом).             */
 __attribute__((section(".sram4")))  uint8_t buffer_transmit[TYPE_USART_COUNT][300];
+#endif
+T_Buffer InputBuffer[TYPE_USART_COUNT] = {0}; //Буфер приема по usart
 //======================================================================================================================================
 //Инициализация меток буфера
 void Init_Buffer(T_Buffer *Buffer)

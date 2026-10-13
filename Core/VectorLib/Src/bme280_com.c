@@ -4,22 +4,22 @@
   * @brief   BME280 (I2C1, 0x76): температура/влажность/давление (CONFIG_BME)
   *
   *          Обёртка над вендорным Src/BME280/bme280.c (Bosch). API:
-  *          bme280_init_com(), bme280_measure(SNS_CFG*) - 0 = данные обновлены
-  *          (Temperature/Humidity/Pressure в Config_common), 1 = не готово,
+  *          bme280_init_com(), bme280_measure(sensors_status_t*) - 0 = данные обновлены
+  *          (Temperature/Humidity/Pressure в sensors_status), 1 = не готово,
   *          <0 = ошибка; Calib_bme280_Temp() - калибровка температуры (при
   *          VECTOR_BME_CALIBRATION 0 выключена). Владелец шины - Measure Task:
   *          init из sensors_init(), измерение раз в секунду из sensors_read()
-  *          (Vector_main.c); серия ошибок -> Vector_Search_Temp_Start()
+  *          (main_vector.c); серия ошибок -> Vector_Search_Temp_Start()
   *          (weak-заглушка). Живость чипа - бит SENSORS_OK_BME.
   ******************************************************************************
   */
-#include "Vector_main.h"
-#include "bme280_com.h"
+/* Инклуды проекта - В ОДНОМ МЕСТЕ (агрегатор main_vector.h): bme280_com.h
+   (при CONFIG_BME), string (memcpy). Vendor-заголовок драйвера Bosch остаётся
+   локальным - он нужен только этому модулю.                                 */
+#include "main_vector.h"
 #include "BME280/bme280.h"
 
 #if (CONFIG_BME)
-
-#include <string.h>   /* memcpy */
 
 
 static BME280_INTF_RET_TYPE bme280_i2c_read(uint8_t reg_addr, uint8_t *data, uint32_t len, void *intf_ptr);
@@ -133,7 +133,7 @@ static void bme280_interface_selection(struct bme280_dev *dev)
 }
 
 
-int8_t bme280_measure(SNS_CFG *pSnsCfg)	/* 0 = данные обновлены, 1 = не готово, <0 = ошибка */
+int8_t bme280_measure(void) /* pSnsCfg не используется - данные в sensors_status */	/* 0 = данные обновлены, 1 = не готово, <0 = ошибка */
 {
 	uint8_t status_reg = 0;
 
@@ -152,11 +152,11 @@ int8_t bme280_measure(SNS_CFG *pSnsCfg)	/* 0 = данные обновлены, 
 
 #if VECTOR_BME_CALIBRATION
 		Calib_bme280_Temp(comp_data.temperature);
-		comp_data.temperature = comp_data.temperature + pSnsCfg->Config_common.Temperature_calib_offset;
+		comp_data.temperature = comp_data.temperature + sensors_status.Temperature_calib_offset;
 #endif
-		pSnsCfg->Config_common.Temperature = comp_data.temperature;      /* ��C  */
-		pSnsCfg->Config_common.Humidity = comp_data.humidity;           /* %   */
-		pSnsCfg->Config_common.Pressure = comp_data.pressure/1000.0;          /* hPa: 1 мм рт. ст. = 133,3 Па*/
+		sensors_status.Temperature = comp_data.temperature;   /*  */      /* ��C  */
+		sensors_status.Humidity = comp_data.humidity;         /*  */           /* %   */
+		sensors_status.Pressure = comp_data.pressure/1000.0;  /*  */          /* hPa: 1 мм рт. ст. = 133,3 Па*/
 		return 0;
 	}
 	else{
@@ -164,7 +164,10 @@ int8_t bme280_measure(SNS_CFG *pSnsCfg)	/* 0 = данные обновлены, 
 		if(count_err >= 10){
 			count_err = 0;
 			Vector_Search_Temp_Start(0);
+			Sys_Cfg_Lock();		/* StateErr RMW из нескольких потоков - под
+							   блокировкой конфига (п.66) */
 			SET_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_ERR_STS4);
+			Sys_Cfg_Unlock();
 		}
 		return 1;
 	}
@@ -184,7 +187,7 @@ void Calib_bme280_Temp(float temperature)
 		calib_t = 0.0;
 	}
 
-	pSnsCfg->Config_common.Temperature_calib_offset = calib_t; // Приведение вашей переменной calib_t
+	sensors_status.Temperature_calib_offset = calib_t; // Приведение вашей переменной calib_t
 
 	// Вызов флага о сохранение параметров
 	// сюда SaveConfig

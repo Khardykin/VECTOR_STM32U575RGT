@@ -13,24 +13,24 @@ components, images, fonts). Ниже — что где лежит, чего в g
 | Что | Где | В git? |
 |---|---|---|
 | LVGL 9.2 (библиотека) | `Drivers/lvgl` | **нет** (`.gitignore`: `/Drivers/*`) — из пака CubeMX |
-| UI от SquareLine Studio 1.6.0 / LVGL 9.2.2 (`ui.h`, `ui.c`, `ui_events.h`, `ui_helpers.*`, темы, `screens/`, `components/`, `images/`, `fonts/`) | `Drivers/ui_Vector` | **да** (v24: `.gitignore` = `/Drivers/*` + `!/Drivers/ui_Vector/`) |
+| UI от SquareLine Studio 1.6.0 / LVGL 9.2.2 (`ui.h`, `ui.c`, `ui_events.h`, `ui_helpers.*`, темы, `screens/`, `components/`, `images/`, `fonts/`) | `Drivers/ui_Vector` | **да** (`.gitignore` = `/Drivers/*` + `!/Drivers/ui_Vector/`) |
 | `lv_conf.h` (конфигурация LVGL) | должен лежать в include path (рекомендуется `Core/Inc/lv_conf.h`) | **нет** |
 | Переводы (исходники) | `Core/translations/ru-RU.yml`, `en-GB.yml` | да |
 | Сгенерированный i18n | `Core/ui/lv_i18n/lv_i18n.c/h` | да |
 | Скрипт перегенерации переводов | `Core/update_lang.bat` | да |
 | Драйвер панели (HAL, SPI2+DMA) | `Core/VectorLib/Src/TFT/LCD_platform.c/h` | да |
 | Инициализация контроллера ST7789P3 | `Core/VectorLib/Src/TFT/TFT.c/h` | да |
-| Индикация прибора (меню/экраны Avis) | `Core/VectorLib/Src/TFT/TFT_indicator.c/h` | да, **выключена** (`CONFIG_TYPE_LCD_TFT == 2`, v24 — макрос объединён, ждёт переноса) |
+| Индикация прибора (меню/экраны Avis) | `Core/VectorLib/Src/TFT/TFT_indicator.c/h` | да, **выключена** (`CONFIG_TYPE_LCD_TFT == 2`, макрос объединён, ждёт переноса) |
 
 Что уже настроено в проекте (`.cproject`, обе конфигурации Debug и Release):
 
 * `Drivers` — source path с исключением `lvgl/tests|lvgl/examples|lvgl/demos`
   (иначе LVGL тянет в сборку свои тесты и примеры);
-* include paths: `../Drivers/lvgl`, `../Drivers/ui_Vector` (v24 — без него сборка падала: `ui.h: No such file or directory`), `../Drivers/ui` (исторический, каталога нет), `../Core/ui`,
+* include paths: `../Drivers/lvgl`, `../Drivers/ui_Vector` (без него сборка падала: `ui.h: No such file or directory`), `../Drivers/ui` (исторический, каталога нет), `../Core/ui`,
   `../Core/ui/lv_i18n`, `../Core/VectorLib/Src/TFT`, `../Core/VectorLib/Src/BME280`,
   `../Core/VectorLib/Src/Lis3dh_reg`.
 
-> **Про `.gitignore` (решено в v24)**: исключение работает только в форме
+> **Про `.gitignore` (решено ранее )**: исключение работает только в форме
 > `/Drivers/*` + `!/Drivers/ui_Vector/` (git не заходит внутрь каталога,
 > исключённого целиком, — прежняя строка `/Drivers/` не позволяла добавить UI в git).
 > UI SquareLine Studio теперь В GIT.
@@ -82,7 +82,7 @@ components, images, fonts). Ниже — что где лежит, чего в g
 Если Studio экспортирует UI со своими шрифтами — включите в `lv_conf.h` именно
 их, иначе линкер не найдёт `lv_font_montserrat_*`.
 
-**Что реально использует UI-экспорт `Drivers/ui_Vector` (в git с v24)** —
+**Что реально использует UI-экспорт `Drivers/ui_Vector` (в git ранее )** —
 по нему и выставляйте `lv_conf.h`:
 * виджеты: `lv_obj`, `lv_label`, `lv_image` (`LV_USE_OBJ/LABEL/IMAGE`);
 * шрифт LVGL: только `lv_font_montserrat_14` → `LV_FONT_MONTSERRAT_14 1`;
@@ -95,9 +95,11 @@ components, images, fonts). Ниже — что где лежит, чего в g
 
 ## 4. Интеграция с ThreadX: поток `LVGL Task`
 
-Поток уже создан в `AZURE_RTOS/App/app_azure_rtos.c` (`lvgl_thread_entry`,
-приоритет 15, стек `LVGL_STACK_SIZE` = 4096) и пока просто спит. Шаблон
-наполнения — вставить в `USER CODE` этого файла (или в свой `lv_port.c`):
+Поток создан в `Core/VectorLib/Src/main_vector.c` (`lvgl_task_function`,
+приоритет `VECTOR_TASKS_LVGL_PRIORITY` = 15, стек `VECTOR_TASKS_LVGL_STACK` =
+4096; создаёт `vector_tasks_init()` — единообразно с остальными потоками
+прибора, раньше жил прямо в `tx_application_define` `app_azure_rtos.c`).
+Шаблон наполнения — вставить в `lvgl_task_function` (или в свой `lv_port.c`):
 
 ```c
 #include "lvgl.h"
@@ -145,7 +147,7 @@ void lv_port_init(void)
 и тело потока:
 
 ```c
-void lvgl_thread_entry(ULONG thread_input)
+static void lvgl_task_function(ULONG thread_input)   /* main_vector.c */
 {
   lv_port_init();
   while (1)
@@ -159,8 +161,8 @@ void lvgl_thread_entry(ULONG thread_input)
 
 Три момента, на которых обычно спотыкаются:
 
-1. **Стек потока.** 4096 байт для LVGL 9 мало: поднимите `LVGL_STACK_SIZE` до
-   8192–16384 (`app_azure_rtos.c`, `USER CODE PD`).
+1. **Стек потока.** 4096 байт для LVGL 9 мало: поднимите
+   `VECTOR_TASKS_LVGL_STACK` до 8192–16384 (`vector_config.h`).
 2. **Кто владеет экраном.** `TFT_Rotation()` из `Vector_Run_Measure()` (Measure
    Task) и `lv_timer_handler()` (LVGL Task) трогают один SPI2. Поворот экрана
    безопасен, потому что `LCD_platform.c` сериализует доступ флагом
@@ -236,7 +238,7 @@ ST7789P3 принимает **старший байт пикселя первы�
 * [ ] `lv_conf.h` в include path (раздел 3) и в git
 * [ ] LVGL 9.2 в `Drivers/lvgl` (тег зафиксировать в README/PLAN)
 * [ ] UI, экспортированный из SquareLine Studio, в include path (`../Drivers/ui`)
-* [ ] порт дисплея и тело потока `LVGL Task` (раздел 4) + `LVGL_STACK_SIZE` 8–16 КБ
+* [ ] порт дисплея и тело потока `LVGL Task` (раздел 4) + `VECTOR_TASKS_LVGL_STACK` 8–16 КБ
 * [ ] тик LVGL: `lv_tick_set_cb(VTICK_MS)` или `lv_tick_inc(1)` из TIM3
 * [ ] `lv_i18n_init()` + `lv_i18n_set_locale()` до `ui_init()`
 * [ ] SPI2 prescaler /4 или /8 в кубе (раздел 7)

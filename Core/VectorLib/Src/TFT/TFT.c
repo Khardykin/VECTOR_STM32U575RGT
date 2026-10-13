@@ -13,9 +13,10 @@
   *          байты RGB565 меняются местами (VECTOR_LCD_SWAP_RGB565).
   ******************************************************************************
   */
-#include "Vector_main.h"
-#include "TFT.h"
-#include "LCD_platform.h"
+/* Инклуды проекта - В ОДНОМ МЕСТЕ (агрегатор main_vector.h): при
+   CONFIG_TYPE_LCD_TFT != 0 он несёт TFT.h, LCD_platform.h и TFT_indicator.h
+   (экраны/движок панели + lvgl при VECTOR_LCD_USE_LVGL).                    */
+#include "main_vector.h"
 
 #if (CONFIG_TYPE_LCD_TFT)
 
@@ -75,7 +76,7 @@ void TFT_Init(void)
 		TFT_WriteByte(0x33);
 
 
-		TFT_Rotation(0);
+		TFT_Rotation(1);
 //		TFT_WriteCommand(TFT_MADCTL); // MADCTL
 //	//    TFT_WriteByte(TFT_MADCTL_MX | TFT_MADCTL_MV | TFT_MADCTL_RGB);
 //		TFT_WriteByte(TFT_MADCTL_RGB);
@@ -297,7 +298,16 @@ void TFT_Rotation(uint8_t state)
     }
 #endif
 #if VECTOR_LCD_USE_LVGL
-    lv_obj_invalidate(lv_scr_act());
+    /* Защита от hard fault (замечание автора): lv_scr_act() возвращает NULL,
+       если LVGL ещё не инициализирован, а lv_obj_invalidate(NULL) уходит в
+       разыменование NULL. Штатно UI создаётся ДО потоков (ui_lv_init в конце
+       Vector_Run_Pre_Init), поэтому экран здесь уже есть; страховка нужна,
+       потому что TFT_Rotation() зовут и из TFT_Init() (поднятие панели по
+       кнопке в Button_Run_Start), и из LCD_SubMenuSetting().               */
+    lv_obj_t *scr = lv_scr_act();
+    if (scr != NULL) {
+        lv_obj_invalidate(scr);
+    }
 #endif
 }
 

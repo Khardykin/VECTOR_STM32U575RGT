@@ -1,12 +1,12 @@
 /**
   ******************************************************************************
   * @file    buffer.h
-  * @brief   Кольцевые буферы приёма/передачи по типам UART (файл автора, v11)
+  * @brief Кольцевые буферы приёма/передачи по типам UART (файл автора)
   *
   *          Массив InputBuffer[TYPE_USART_COUNT], типы колец - enum TYPE_USART:
   *          TYPE_USART (COM/терминал), TYPE_DEBUG, TYPE_LORA, TYPE_BLE,
   *          TYPE_LTE, TYPE_GPS, TYPE_SENSOR.
-  *          Правило владения (v11, строгий SPSC): производитель - ISR приёма
+  *          Правило владения (строгий SPSC): производитель - ISR приёма
   *          UART (add_to_buffer, ВЛАДЕЕТ меткой end), потребитель - поток
   *          Receiver Task (check_buffer/receive_buffer, ВЛАДЕЕТ меткой begin);
   *          метки volatile, заворачиваются по BUFFER_LENGTH (255, полезная
@@ -30,14 +30,16 @@ enum TYPE_USART
  TYPE_DEBUG	,
  TYPE_LORA	,
  TYPE_BLE	,
- TYPE_LTE	,	//LTE-модем: кольцо приёма для потока Receiver Task (Vector_main.c)
+ TYPE_LTE	,	//LTE-модем: кольцо приёма для потока Receiver Task (main_vector.c)
  TYPE_GPS	,	//GPS/GNSS-модуль: кольцо приёма и тип передачи (Gps.c)
  TYPE_SENSOR,
  TYPE_USART_COUNT,
 };
 
 //LoRa и LTE - разные модули одного потока приёма: у каждого своё кольцо
-#define TYPE_LORA (TYPE_RF)
+//(макрос "#define TYPE_LORA (TYPE_RF)" из Avis убран - TYPE_RF в enum
+// TYPE_USART нет, а TYPE_LORA объявлен в нём напрямую; макрос затенял имя
+// перечисления и ломал любую сборку с CONFIG_LORA=1)
 //======================================================================================================================================
 /* Кольцевой буфер "один производитель - один потребитель" (SPSC):
  *   производитель - ISR приёма UART (add_to_buffer), ВЛАДЕЕТ меткой end;

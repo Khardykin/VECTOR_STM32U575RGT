@@ -4,17 +4,31 @@
  *  Created on: 2024 Sep 2
  *      Author: Dmitriy
  */
-#include "Vector_main.h"
-#include "Gps.h"
+/* Инклуды проекта - В ОДНОМ МЕСТЕ (агрегатор main_vector.h): Gps.h (при
+   CONFIG_GPS), string/stdio, tx_api.h (TX_DISABLE: снимок кадра в Gps_Receive
+   без гонки с ISR), stdlib/math, vector_tick/vector_log.                    */
+#include "main_vector.h"
 #if CONFIG_GPS
-
-#include <string.h>   /* strstr/memset/strlen */
-#include <stdio.h>    /* sprintf (ветка TEST_GPS) */
 
 static uint16_t Gps_Crc(uint8_t *data, uint16_t count);
 static double_t NmeaToDecimalDegrees(double_t nmea_coord);
 void Uart_Gps_Set_Baudrate(uint32_t baud);
 uint8_t Gps_Auto_Detect_Chip(void);
+/* NMEA-разбор LOCOSYS по спеке (GGA + GSV, 1 Гц) - определения перед Gps_Receive */
+static const char *Nmea_Field(const char *s, uint8_t n);
+static uint8_t Nmea_Field_Empty(const char *f);
+static uint8_t Nmea_IsType(const char *p, const char *type);
+static uint8_t Nmea_SentenceComplete(const char *p, const char *end);
+static void Gps_ParseGga(const char *s);
+static void Gps_ParseGll(const char *s);
+static void Gps_SetNoFix(void);
+static void Gps_NoData_Service(void);
+static void Gps_Reinit_Request(void);
+static uint32_t gps_fresh_window_ms(void);
+static void Gps_CommitSecond(void);
+static void Gps_CollectGsv(const char *s);
+static void Gps_UpdateSignal(void);
+static void Gps_Publish_Coords(void);
 //===========================================================================================================================
 static DETECT_STATE_t Gps_Detect_State = DETECT_STATE_START_115200;
 static uint32_t 		Gps_Detect_Timeout_Timer = 0;
@@ -23,16 +37,17 @@ static uint8_t 			Gps_Verification_Mode = 0;
 static uint8_t 			Gps_flag_err = 0;
 static uint8_t 			Gps_Init_flag = 0;
 static uint8_t			Gps_flag_receive = 0;
-static uint8_t			Gps_count_receive = 0;
-static uint8_t			Gps_flag_navigation = 0;
+/* Тик последней ВАЛИДНОЙ секунды NMEA (закрытия полной GGA/GLL в Gps_Receive).
+   Свежесть данных и самолечение меряются по нему, а не по TimerReceive:
+   мусорные кадры закрываются, но валидных секунд не содержат. Взводится в
+   Gps_Init (объявлен ЗДЕСЬ, выше Gps_Init - иначе undeclared).              */
+static uint32_t			s_last_data_tick = 0;
 //===========================================================================================================================
 Message_buffer_uart_gps buffer_uart_gps = {0};
-double_t Time_coord = 0;
-double_t Latitude = 0;
-double_t Longitude = 0;
-int32_t g_lat_scaled = 0;
-int32_t g_lon_scaled = 0;
 uint32_t Gps_type_nav_pre = 0;
+/* ВСЕ выходы разбора NMEA (спека: GGA/GSV + GLL резервно) - одна структура,
+   экземпляр объявляет Gps.h. Пишет только receiver_task (закрытие кадра).  */
+gps_nav_t gps_nav = {0};
 //===========================================================================================================================
 static uint16_t Gps_Crc(uint8_t *data, uint16_t count)
 {
@@ -68,13 +83,25 @@ uint8_t Gps_Receive_flag_read(void)
 //===========================================================================================================================
 uint8_t Gps_Receive_flag_navigation(void)
 {
-	return Gps_flag_navigation;
+	return gps_nav.navigation;
 }
 
 //===========================================================================================================================
+/* Приём байта из ISR: кадр копится от '$' до тишины TIME_OUT_GPS (50 мс -
+   Uart_Gps_Receive_Timer_Inc взведёт TimeFlagRX). В рабочем режиме в буфер
+   попадают ТОЛЬКО предложения GGA/GSV (спека - общая для LOCOSYS и
+   Allystar) и GLL (резервный источник координат - обрабатывается, только
+   если в кадре нет GGA): тип предложения решается по его 6-му байту
+   (символы 3..5 после '$'), остальные предложения ОТКАТЫВАЮТСЯ - не
+   занимают место в буфере.
+   В режиме верификации (Gps_Auto_Detect_Chip) поток пишется СЫРЬЁМ - детект
+   смотрит на первый символ ответа. КОНТЕКСТ: ISR приёма UART.              */
 void Gps_Data_Verification(uint8_t data)
 {
-	uint16_t len = 0;
+	/* Состояние текущего предложения: индекс его начала в receive[] и вердикт
+	   (2 = тип ещё не определён, 1 = пишем, 0 = отброшено).                  */
+	static uint16_t sent_start = 0;
+	static uint8_t  sent_keep = 2;
 
 	if((Gps_Verification_Mode == 0) && (get_state_init_flag_gps() == 0)){
 		return;
@@ -82,27 +109,51 @@ void Gps_Data_Verification(uint8_t data)
 
 	if(data == '$'){
 		if((Gps_Receive_flag_read() == 0)){
-			Gps_count_receive = 0;
+			/* первый '$' после тишины - новый кадр */
 			Gps_Receive_flag_set(1);
-		}
-	}
-	else if((Gps_Verification_Mode == 0) && (Gps_Receive_flag_read() == 1) && (Gps_count_receive >= 6)){
-		if(strstr((char *)buffer_uart_gps.receive, "GLL") != NULL){
-			buffer_uart_gps.TimeRX = TIME_OUT_GPS;
+			buffer_uart_gps.count_byter_r = 0;
+			sent_start = 0;
 		}
 		else{
-			Gps_Receive_flag_set(0);
-			len = buffer_uart_gps.count_byter_r;
-			buffer_uart_gps.count_byter_r = 0;
-			memset(&buffer_uart_gps.receive[0], 0, len);
+			sent_start = buffer_uart_gps.count_byter_r;   /* следующее предложение */
 		}
+		sent_keep = 2;
 	}
 
 	if(Gps_Receive_flag_read() == 1){
-		Gps_count_receive ++;
-		if(buffer_uart_gps.count_byter_r < 255){
-			buffer_uart_gps.receive[buffer_uart_gps.count_byter_r] = data;
-			buffer_uart_gps.count_byter_r++;
+		if(Gps_Verification_Mode == 0){
+			buffer_uart_gps.TimeRX = TIME_OUT_GPS;    /* байт есть - тишина сбрасывается */
+		}
+
+		if(buffer_uart_gps.count_byter_r < (uint16_t)(sizeof(buffer_uart_gps.receive) - 1u)){
+			uint16_t idx = buffer_uart_gps.count_byter_r;
+
+			if((Gps_Verification_Mode != 0) || (sent_keep != 0u)){
+				buffer_uart_gps.receive[idx] = data;
+				buffer_uart_gps.count_byter_r = (uint16_t)(idx + 1u);
+			}
+
+			/* Вердикт предложению - на его 6-м байте: символы 3..5 от '$'
+			   ("GGA"/"GSV" - спека; "GLL" - резерв). Чужое предложение -
+			   откат записи.                                              */
+			if((Gps_Verification_Mode == 0) && (sent_keep == 2u) &&
+			   ((uint16_t)(idx + 1u - sent_start) >= 6u) &&
+			   (buffer_uart_gps.count_byter_r >= (uint16_t)(sent_start + 6u))){
+				const char *t = (const char *)&buffer_uart_gps.receive[sent_start + 3u];
+				if((strncmp(t, "GGA", 3) == 0) || (strncmp(t, "GSV", 3) == 0) ||
+				   (strncmp(t, "GLL", 3) == 0)){
+					sent_keep = 1u;
+				}
+				else{
+					sent_keep = 0u;
+					/* откат: обнулить записанный кусок - за count_byter_r должны
+					   оставаться только '\0', иначе разбор кадра прочтёт «призраки»
+					   отброшенного предложения (регион мал, <= длина строки NMEA) */
+					memset(&buffer_uart_gps.receive[sent_start], 0,
+						   (size_t)(buffer_uart_gps.count_byter_r - sent_start));
+					buffer_uart_gps.count_byter_r = sent_start;
+				}
+			}
 		}
 	}
 }
@@ -135,6 +186,7 @@ void Gps_DeInit(uint8_t init)
 {
 	Gps_Init_flag = 0;
 	Gps_flag_err = 0;
+	HAL_GPIO_WritePin(GPIOB, GNSS_RST_Pin, GPIO_PIN_RESET);
 }
 
 //===========================================================================================================================
@@ -155,7 +207,7 @@ uint8_t Gps_Auto_Detect_Chip(void)
 			Gps_Verification_Mode = 1;
 			Gps_Receive_flag_set(0);
 			buffer_uart_gps.count_byter_r = 0;
-			memset(&buffer_uart_gps.receive, 0, 256);
+			memset(&buffer_uart_gps.receive, 0, sizeof(buffer_uart_gps.receive));
 
 			Uart_Gps_Set_Baudrate(115200);
 
@@ -172,8 +224,17 @@ uint8_t Gps_Auto_Detect_Chip(void)
             // Как только в прерывании накопилось хотя бы 3-5 байт, сразу проверяем первый символ
             if (buffer_uart_gps.count_byter_r >= 3)
             {
-                // Если поток на 115200 bps начался с '$' — это гарантированно LOCOSYS!
-                if (buffer_uart_gps.receive[0] == '$')
+                // Валидный ЗАГОЛОВОК NMEA/проприетарного предложения, а не
+                // просто '$': при несовпадении скоростей часть мусорных байтов
+                // высампливается чисто (без FE) и случайный 0x24 в receive[0]
+                // давал ЛОЖНОЕ «LOCOSYS» — MCU оставался на 115200, поток
+                // 9600-бочного модуля превращался в сплошной framing error,
+                // кадры не собирались вовсе -> Gps_flag_err = 1 навсегда
+                // (детект повторно не запускался). Talk id: 'G' (GP/GN/GL/
+                // GA/GB...), "LS" - проприетарные LOCOSYS ($LSSCFGPTVER-ответ).
+                if ((buffer_uart_gps.receive[0] == '$') &&
+                    ((buffer_uart_gps.receive[1] == 'G') ||
+                     ((buffer_uart_gps.receive[1] == 'L') && (buffer_uart_gps.receive[2] == 'S'))))
                 {
                     Gps_Chip_Type = CHIP_LOCOSYS_AIROHA_NEW;
                     Gps_Detect_State = DETECT_STATE_START_115200; // Сброс автомата на будущее
@@ -188,9 +249,13 @@ uint8_t Gps_Auto_Detect_Chip(void)
                 Gps_Receive_flag_set(0);
             }
 
-            // ТАЙМАУТ: Если за 5 секунд на скорости 115200 символ '$' так и не появился в начале буфера,
-            // значит LOCOSYS на плате нет — это старая микросхема Allystar!
-            if ((GetTick() - Gps_Detect_Timeout_Timer) > 5000)
+            // ТАЙМАУТ: если за 11 секунд на 115200 валидный заголовок так и не
+            // появился — LOCOSYS на плате нет, это старая Allystar (9600).
+            // Окно намеренно длиннее 10 с: в flash модуля могла остаться
+            // конфигурация прежней прошивки (GLL раз в 10 с), и если ответ на
+            // $LSSCFGPTVER не приходит, 5-секундное окно пропускало редкий
+            // поток -> ложное Allystar -> неверная скорость -> Gps_flag_err.
+            if ((GetTick() - Gps_Detect_Timeout_Timer) > 11000)
             {
                 // Жестко переключаемся на старый чип и скорость 9600 bps
                 Gps_Chip_Type = CHIP_ALLYSTAR_OLD;
@@ -214,10 +279,10 @@ uint8_t Gps_Auto_Detect_Chip(void)
 //===========================================================================================================================
 uint8_t Gps_Init(SNS_CFG *Cfg_struct)
 {
-	uint8_t message_rate = 10;
 	uint32_t Gps_type_nav = Cfg_struct->Config_common.Gps_type_nav & 0x7FFFF;
 	uint32_t Gps_type_start = (Cfg_struct->Config_common.Gps_type_nav >> 24) & 0x03;
 
+	HAL_GPIO_WritePin(GPIOB, GNSS_RST_Pin, GPIO_PIN_SET);
 	uint8_t detect_status = Gps_Auto_Detect_Chip();
 	// Если вернулся 0 — чип еще не определен, выходим и ждем следующего прохода в Gps_Run
 	if (detect_status == 0){
@@ -229,16 +294,23 @@ uint8_t Gps_Init(SNS_CFG *Cfg_struct)
 
 	if (Gps_Chip_Type == CHIP_LOCOSYS_AIROHA_NEW)
 	{
-		// 1. Поштучно гасим лишние NMEA сообщения
-		Gps_Transmit(CMD_EN_DIS_MSG, TYPE_MSG_GGA, 0); Delay(25);
+		// 1. Спека LOCOSYS: в потоке обрабатываются ТОЛЬКО GGA и GSV - их и
+		//    включаем (аппаратный ритм модуля 1 с - его максимум; param2 у
+		//    LOCOSYS - вкл/выкл, lscfg_action в Gps_Transmit, не период).
+		//    GGA: качество фикса (поле 6), спутники (поле 7), координаты.
+		//    GSV: уровни C/No для сигнала («золотая четвёрка»).
+		Gps_Transmit(CMD_EN_DIS_MSG, TYPE_MSG_GGA, 1); Delay(25);
 		Gps_Transmit(CMD_EN_DIS_MSG, TYPE_MSG_GSA, 0); Delay(25);
-		Gps_Transmit(CMD_EN_DIS_MSG, TYPE_MSG_GSV, 0); Delay(25);
+		Gps_Transmit(CMD_EN_DIS_MSG, TYPE_MSG_GSV, 1); Delay(25);
 		Gps_Transmit(CMD_EN_DIS_MSG, TYPE_MSG_RMC, 0); Delay(25);
 		Gps_Transmit(CMD_EN_DIS_MSG, TYPE_MSG_VTG, 0); Delay(25);
 		Gps_Transmit(CMD_EN_DIS_MSG, TYPE_MSG_ZDA, 0); Delay(25);
 
-		// 2. Настраиваем аппаратную выдачу GLL раз в 10 секунд (message_rate)
-		Gps_Transmit(CMD_EN_DIS_MSG, TYPE_MSG_GLL, message_rate); Delay(25);
+		// 2. GLL больше не нужен: навигация берётся из GGA («нет координат»
+		//    определяется ПУСТЫМИ полями и качеством фикса, а не нулевой
+		//    координатой), а ритм 10 с для координат держит программный
+		//    гейт в Gps_Receive (Gps_Publish_Coords), не модуль.
+		Gps_Transmit(CMD_EN_DIS_MSG, TYPE_MSG_GLL, 0); Delay(25);
 
 		// 3. Отключаем отладочный мусор $LSJAM и $LSSPF
 		Gps_Transmit(CMD_BLOCK_PROPRIETARY, 0, 0); Delay(25);
@@ -257,12 +329,21 @@ uint8_t Gps_Init(SNS_CFG *Cfg_struct)
 	}
 	else
 	{
-		// Инициализируем бинарный протокол Allystar на скорости 9600
-		Gps_Transmit(CMD_EN_DIS_MSG, TYPE_MSG_GGA, 0);
-		Gps_Transmit(CMD_EN_DIS_MSG, TYPE_MSG_GLL, message_rate);
+		// Инициализируем бинарный протокол Allystar на скорости 9600.
+		// Спека та же, что у LOCOSYS (GGA + GSV, GLL выключен - навигация из
+		// GGA), НО период 10 с (param2 у Allystar - период в секундах, 0 = выкл;
+		// решение автора: «меньше прерывания мучают uart» - реже ISR и расход
+		// батареи). Система потребляет координаты как раз раз в ~10 с: гейт
+		// Gps_Publish_Coords имеет допуск GPS_COORD_PUBLISH_TOL_MS, поэтому
+		// 10-секундные кадры не «бьются» с порогом (иначе кадр в 9.998 с
+		// пролетал бы мимо, а следующий был бы только через 20 с). Порог
+		// «нет данных» 20 с (Gps_flag_err) = 2 кадра - запас есть. Парсинг GLL
+		// (Gps_ParseGll) остаётся резервом на конфигурацию без GGA.
+		Gps_Transmit(CMD_EN_DIS_MSG, TYPE_MSG_GGA, 10);
+		Gps_Transmit(CMD_EN_DIS_MSG, TYPE_MSG_GLL, 0);
 		Gps_Transmit(CMD_EN_DIS_MSG, TYPE_MSG_GSA, 0);
 		Gps_Transmit(CMD_EN_DIS_MSG, TYPE_MSG_GRS, 0);
-		Gps_Transmit(CMD_EN_DIS_MSG, TYPE_MSG_GSV, 0);
+		Gps_Transmit(CMD_EN_DIS_MSG, TYPE_MSG_GSV, 10);
 		Gps_Transmit(CMD_EN_DIS_MSG, TYPE_MSG_RMC, 0);
 		Gps_Transmit(CMD_EN_DIS_MSG, TYPE_MSG_VTG, 0);
 		Gps_Transmit(CMD_EN_DIS_MSG, TYPE_MSG_ZDA, 0);
@@ -277,6 +358,12 @@ uint8_t Gps_Init(SNS_CFG *Cfg_struct)
 
 	Gps_Init_flag = 1;
 	Gps_flag_err = 0;
+	/* Отсчёты «нет кадров > 20 с» (Gps_flag_err) и «нет ВАЛИДНЫХ данных»
+	   (s_last_data_tick) ведём от инициализации - иначе первый же проход
+	   Gps_Receive взвёл бы ошибку/самолечение по устаревшим меткам, не дав
+	   модулю ни одного кадра.                                             */
+	buffer_uart_gps.TimerReceive = GetTick();
+	s_last_data_tick = GetTick();
 
 	return 1;
 }
@@ -550,8 +637,8 @@ static const double test_lons[] = {
 static uint8_t test_gps_step = 0;
 #endif
 
-#include <stdlib.h>
-#include <math.h>
+/* <stdlib.h>/<math.h> были включены прямо здесь (середина файла) - переехали
+   в агрегатор main_vector.h (инклуды в одном месте).                        */
 
 //===========================================================================================================================
 // Преобразование строки NMEA (DDMM.MMMMM или DDDMM.MMMMM) в int32_t (градусы × 10 000 000)
@@ -570,142 +657,571 @@ static double_t NmeaToDecimalDegrees(double_t nmea_coord)
     return degrees;
 }
 
+/* ===========================================================================
+ * NMEA-разбор по спеке (GGA + GSV; ОБЩЕЕ для чипов LOCOSYS и Allystar, оба
+ * настраиваются в Gps_Init: LOCOSYS - аппаратный ритм 1 Гц, Allystar -
+ * период 10 с на сообщение, чтобы зря не дёргать UART-прерывания):
+ *   - GLL - РЕЗЕРВНЫЙ источник координат (тот же безопасный разбор):
+ *     обрабатывается, только если в кадре нет ни одной GGA (GGA авторитетнее -
+ *     в ней качество фикса и спутники);
+ *   - «отсутствие» параметра определяется ПУСТЫМ полем (следующие друг за
+ *     другом ','), а не нулевым значением координаты (прежняя проверка
+ *     «координата != 0» путала «нет фикса» и «координата ровно 0»);
+ *   - данные В СИСТЕМУ (gps_nav.lat_scaled/lon_scaled + трек LoRa) уходят
+ *     раз в ~GPS_COORD_PUBLISH_MS (10 с, допуск на биение с 10-секундным
+ *     периодом кадров Allystar) ОДНИМ ритмом и с фиксом, и без него: при
+ *     потере - обнулённые координаты и navigation=0 (валидность несёт флаг,
+ *     а не проверка «координаты != 0»); сами GGA/GSV - КАЖДЫЙ кадр;
+ *   - нет фикса: gps_nav.latitude/longitude/lat_scaled/lon_scaled строго 0,
+ *     gps_nav.signal_db_hz строго 0; то же - при МОЛЧАНИИ модуля > 20 с и
+ *     когда модуль выключен/не инициализирован (ветка в конце Gps_Receive:
+ *     LoRa обязательно получает (0,0,0), флаг не «застывает» единицей);
+ *   - кадр ПРИЁМНОГО БУФЕРА - не обязательно одна секунда: при задержке
+ *     receiver'а в нём копится несколько секунд подряд, а при переполнении
+ *     буфера хвост обрезан. Поэтому разбор ПОПРЕДЛОЖЕНЧЕСКИЙ с проверкой
+ *     полноты ('*'/перевод строки);
+ *   - АРХИТЕКТУРА ЗАКРЫТИЯ (требование автора): цикл Gps_Receive только
+ *     ПАРСИТ - GGA пишется в ТЕНЬ секунды (s_sec; следующая GGA перезаписывает
+ *     предыдущую), GSV копятся в s_snr (сброс сборщика СТРОГО на новой GGA -
+ *     границе секунды, накопление внутри секунды не прерывается). Тяжёлые
+ *     Gps_UpdateSignal()/Gps_Publish_Coords() вызываются СТРОГО ОДИН РАЗ -
+ *     на выходе из Gps_Receive, после цикла: в многосекундном кадре нет
+ *     двойных срабатываний, итог - по последней полной секунде, среднее
+ *     C/No разных секунд не смешивается.
+ * КОНТЕКСТ: поток receiver_task (вызывается из Gps_Receive).
+ * ======================================================================== */
+#define GPS_COORD_PUBLISH_MS   (10000u)  /* интервал выдачи навигационной точки */
+/* ДОПУСК гейта: у Allystar кадр приходит ровно раз в 10 с, и точный порог
+   10000 мс «бился» бы с периодом кадров (кадр в 9998 мс пролетал бы мимо
+   гейта, следующий - только через 20 с). С допуском гейт открывается на
+   первом кадре после ~9.5 с; при 1 Гц (LOCOSYS) ритм не меняется - публикация
+   всё равно на 10-й секунде.                                                */
+#define GPS_COORD_PUBLISH_TOL_MS (500u)
+/* ОКНО СВЕЖЕСТИ данных: сколько ждём кадров, прежде чем считать, что модуль
+   замолчал (выходы обнуляются, LoRa получает (0,0,0) общим ритмом). LOCOSYS:
+   кадры 1 Гц - 3.5 с = три пропущенных кадра; Allystar: период 10 с - 20 с =
+   два кадра (совпадает с порогом Gps_flag_err). Статусная ошибка ERR_GPS
+   (Gps_flag_err) остаётся на консервативных 20 с - это разные пороги:
+   свежесть для потребителей данных, err для диагностики модуля.            */
+#define GPS_FRESH_MS_LOCOSYS   (3500u)
+#define GPS_FRESH_MS_ALLYSTAR  (20000u)
+/* САМОЛЕЧЕНИЕ: столько без единой валидной секунды NMEA (полной GGA/GLL) -
+   и модуль отправляется на повторный детект + конфигурацию (неверная
+   скорость/зависание/сплошной мусор в линии лечатся без перезагрузки MCU). */
+#define GPS_REINIT_MS          (40000u)
+#define GPS_SNR_MAX            (48u)     /* C/No за кадр: до 12 GSV x 4 спутника */
+
+static uint8_t  s_snr[GPS_SNR_MAX];      /* уровни C/No текущей секунды       */
+static uint8_t  s_snr_cnt = 0;
+static uint32_t s_coord_pub_tick = 0;    /* тик последней публикации координат */
+static uint8_t  s_coord_pub_once = 0;    /* 1 = первая публикация уже была (первый кадр после старта проходит гейт сразу) */
+
+/* ТЕНЬ последней секунды кадра (требование автора): цикл Gps_Receive только
+   ПАРСИТ предложения сюда, каждая следующая GGA перезаписывает предыдущую
+   секунду целиком; коммит в глобальные переменные (Gps_CommitSecond) и тяжёлые
+   закрытия (Gps_UpdateSignal/Gps_Publish_Coords) - СТРОГО ОДИН РАЗ на выходе
+   из Gps_Receive, после цикла. В многосекундном кадре (задержка receiver'а)
+   двойных вызовов закрытия нет, состояние - по последней полной секунде.    */
+typedef struct
+{
+	uint8_t  valid;     /* секунда закрыта (в кадре была GGA или GLL)          */
+	uint8_t  nav;       /* фикс: GGA - качество > 0 И спутников >= 4 И координаты
+	                       не пусты; GLL - статус 'A' и координаты не пусты    */
+	uint8_t  has_utc;   /* поле времени не пустое                              */
+	uint8_t  has_sats;  /* 1 = спутники известны (GGA); у GLL их нет           */
+	int      qual;      /* GGA поле 6 - качество фикса (у GLL: 1 при 'A')      */
+	int      sats;      /* GGA поле 7 - число спутников                        */
+	double_t utc;       /* UTC hhmmss.ss (GGA поле 1 / GLL поле 5)             */
+	double_t lat;       /* DDMM.MMMM со знаком полушария (формат gps_nav.latitude) */
+	double_t lon;
+} gps_second_t;
+
+static gps_second_t s_sec = {0};
+
+/* Указатель на начало поля номер n NMEA-предложения (0 = заголовок "$GxGGA").
+   Граница поля - ','; конец предложения - '*' (контрольная сумма), '\r', '\n',
+   '\0' и '$' (кадр в буфере - несколько предложений подряд, без разбиения на
+   строки). NULL = в предложении меньше n полей.                             */
+static const char *Nmea_Field(const char *s, uint8_t n)
+{
+	/* Старт ЗА ведущим '$' - иначе '$' (стоп-символ) остановил бы поиск
+	   первого же поля. От перескока на следующее предложение скан защищают
+	   '*' (контрольная сумма) и '\r'/'\n' - предложение всегда ими кончается;
+	   '$' в стоп-наборе - страховка для потока без контрольной суммы.       */
+	const char *p = (*s == '$') ? (s + 1) : s;
+	uint8_t i;
+
+	for (i = 0; i < n; i++) {
+		while ((*p != ',') && (*p != '*') && (*p != '$') &&
+			   (*p != '\r') && (*p != '\n') && (*p != '\0')) {
+			p++;
+		}
+		if (*p != ',') {
+			return NULL;            /* предложение кончилось раньше поля n */
+		}
+		p++;
+	}
+	return p;
+}
+
+/* Поле ПУСТОЕ (параметр отсутствует): при отсутствии значения NMEA выдаёт
+   ',' подряд. Так «нет координат» отличается от «координата равна нулю».   */
+static uint8_t Nmea_Field_Empty(const char *f)
+{
+	if (f == NULL) {
+		return 1u;
+	}
+	return (uint8_t)((*f == ',') || (*f == '*') || (*f == '$') ||
+					 (*f == '\r') || (*f == '\n') || (*f == '\0'));
+}
+
+/* Тип предложения у '$': три символа со смещением 3 (напр. "GGA"). Безопасно
+   для оборванного предложения в конце буфера ('\0' не совпадёт с символом). */
+static uint8_t Nmea_IsType(const char *p, const char *type)
+{
+	uint8_t i;
+
+	for (i = 0; i < 3u; i++) {
+		if (p[3u + i] != type[i]) {
+			return 0u;
+		}
+	}
+	return 1u;
+}
+
+/* Полнота предложения: ищем в [p, end) '*' (контрольная сумма - есть всегда
+   у LOCOSYS/Allystar) или '\n' (конец строки - страховка для потока без
+   контрольной суммы). Обрезанный хвост при переполнении буфера не имеет
+   ни того, ни другого - такой огрызок НЕ парсится (мусор хуже потери).    */
+static uint8_t Nmea_SentenceComplete(const char *p, const char *end)
+{
+	while ((p < end) && (*p != '\0')) {
+		if ((*p == '*') || (*p == '\n')) {
+			return 1u;
+		}
+		p++;
+	}
+	return 0u;
+}
+
+/* GGA по спеке: поле 2/3 = широта + N/S, 4/5 = долгота + E/W, 6 = качество
+   фикса, 7 = число спутников. Качество == 0/пусто ИЛИ спутников < 4 ИЛИ поля
+   координат пусты -> связи нет (nav = 0; обнуление координат сделает коммит
+   Gps_CommitSecond - СТРОГО, по инварианту потери). Фикс есть -> nav = 1,
+   координаты DDMM.MMMM со знаком полушария (в gps_nav - каждую секунду,
+   в систему - раз в ~10 с, см. Gps_Publish_Coords). Пишет ТОЛЬКО в тень s_sec. */
+static void Gps_ParseGga(const char *s)
+{
+	const char *f_time = Nmea_Field(s, 1);
+	const char *f_lat  = Nmea_Field(s, 2);
+	const char *f_ns   = Nmea_Field(s, 3);
+	const char *f_lon  = Nmea_Field(s, 4);
+	const char *f_ew   = Nmea_Field(s, 5);
+	const char *f_qual = Nmea_Field(s, 6);
+	const char *f_sats = Nmea_Field(s, 7);
+
+	/* Каждая GGA ПЕРЕЗАПИСЫВАЕТ тень секунды ЦЕЛИКОМ (в многосекундном кадре
+	   вторая секунда просто затирает первую). ПУСТОЕ поле (',' подряд) никогда
+	   не доходит до atoi/atof - сначала проверка Nmea_Field_Empty, затем
+	   Nmea_Field вернул бы NULL для несуществующего поля: сдвигов индексов и
+	   чтения мусора нет (защита п.3 требования автора).                      */
+	s_sec.valid    = 1u;
+	s_sec.has_sats = 1u;                /* у GGA спутники известны */
+	s_sec.qual    = (Nmea_Field_Empty(f_qual) != 0u) ? 0 : atoi(f_qual);
+	s_sec.sats    = (Nmea_Field_Empty(f_sats) != 0u) ? 0 : atoi(f_sats);
+	s_sec.has_utc = (uint8_t)((Nmea_Field_Empty(f_time) == 0u) ? 1u : 0u);
+	s_sec.utc     = (s_sec.has_utc != 0u) ? atof(f_time) : 0;
+	s_sec.lat     = 0;
+	s_sec.lon     = 0;
+
+	if ((s_sec.qual <= 0) || (s_sec.sats < 4) ||
+		(Nmea_Field_Empty(f_lat) != 0u) || (Nmea_Field_Empty(f_ns) != 0u) ||
+		(Nmea_Field_Empty(f_lon) != 0u) || (Nmea_Field_Empty(f_ew) != 0u)) {
+		s_sec.nav = 0u;             /* связи нет - координаты не извлекаем      */
+		return;
+	}
+
+	s_sec.nav = 1u;
+	s_sec.lat = atof(f_lat);
+	if (*f_ns == 'S') {
+		s_sec.lat = -s_sec.lat;
+	}
+	s_sec.lon = atof(f_lon);
+	if (*f_ew == 'W') {
+		s_sec.lon = -s_sec.lon;
+	}
+}
+
+/* GLL - РЕЗЕРВНЫЙ источник (тот же безопасный разбор, что у Gps_ParseGga):
+   поля 1/2 = широта + N/S, 3/4 = долгота + E/W, 5 = UTC, 6 = статус A/V.
+   Фикс = статус 'A' И все координатные поля НЕ пусты (пустое поле - ','
+   подряд - atof никогда не достаётся). Качества и спутников в GLL нет:
+   has_sats = 0, коммит сохранит последнее известное число спутников.
+   Вызывается ТОЛЬКО если в кадре не было GGA (GGA авторитетнее).
+   КОНТЕКСТ: receiver_task (из Gps_Receive).                                */
+static void Gps_ParseGll(const char *s)
+{
+	const char *f_lat  = Nmea_Field(s, 1);
+	const char *f_ns   = Nmea_Field(s, 2);
+	const char *f_lon  = Nmea_Field(s, 3);
+	const char *f_ew   = Nmea_Field(s, 4);
+	const char *f_time = Nmea_Field(s, 5);
+	const char *f_stat = Nmea_Field(s, 6);
+
+	s_sec.valid    = 1u;
+	s_sec.has_sats = 0u;                /* в GLL числа спутников нет */
+	s_sec.has_utc  = (uint8_t)((Nmea_Field_Empty(f_time) == 0u) ? 1u : 0u);
+	s_sec.utc      = (s_sec.has_utc != 0u) ? atof(f_time) : 0;
+	s_sec.lat      = 0;
+	s_sec.lon      = 0;
+
+	if ((Nmea_Field_Empty(f_stat) != 0u) || (*f_stat != 'A') ||
+		(Nmea_Field_Empty(f_lat) != 0u) || (Nmea_Field_Empty(f_ns) != 0u) ||
+		(Nmea_Field_Empty(f_lon) != 0u) || (Nmea_Field_Empty(f_ew) != 0u)) {
+		s_sec.nav  = 0u;                /* статус V/пусто - фикс потерян */
+		s_sec.qual = 0;
+		return;
+	}
+
+	s_sec.nav  = 1u;
+	s_sec.qual = 1;                     /* условно: «данные действительны» */
+	s_sec.lat = atof(f_lat);
+	if (*f_ns == 'S') {
+		s_sec.lat = -s_sec.lat;
+	}
+	s_sec.lon = atof(f_lon);
+	if (*f_ew == 'W') {
+		s_sec.lon = -s_sec.lon;
+	}
+}
+
+/* Окно свежести текущего чипа, мс (см. GPS_FRESH_MS_*). */
+static uint32_t gps_fresh_window_ms(void)
+{
+	return (Gps_Chip_Type == CHIP_LOCOSYS_AIROHA_NEW) ? GPS_FRESH_MS_LOCOSYS
+												  : GPS_FRESH_MS_ALLYSTAR;
+}
+
+/* Строгое обнуление навигационных выходов - инвариант «данных нет» (спутники
+   НЕ трогает: у них своя логика - GGA при потере фикса даёт честное число,
+   а при молчании модуля их обнуляет вызывающий). Зовётся из Gps_CommitSecond
+   (секунда без фикса) и из Gps_NoData_Service (модуль молчит > 20 с либо
+   выключен/не инициализирован). КОНТЕКСТ: receiver_task.                   */
+static void Gps_SetNoFix(void)
+{
+	gps_nav.navigation   = 0u;
+	gps_nav.latitude     = 0;
+	gps_nav.longitude    = 0;
+	gps_nav.lat_scaled   = 0;
+	gps_nav.lon_scaled   = 0;
+	gps_nav.signal_db_hz = 0.0f;
+}
+
+/* Коммит тени ПОСЛЕДНЕЙ секунды кадра в глобальные переменные - строго один
+   раз на кадр (зовётся на выходе Gps_Receive). ИНВАРИАНТ потери фикса (п.4
+   требования автора): nav == 0 -> gps_nav.navigation = 0, latitude/longitude/
+   lat_scaled/lon_scaled/signal_db_hz - СТРОГО 0. Гейт публикации НЕ
+   сбрасывается: данные уходят в LoRa строго раз в ~10 с независимо от фикса
+   (валидность несёт флаг navigation - решение автора).
+   КОНТЕКСТ: receiver_task.                                                   */
+static void Gps_CommitSecond(void)
+{
+	gps_nav.navigation = s_sec.nav;
+
+	/* Спутники: GGA даёт точное число; при GLL-питании (has_sats = 0) держим
+	   последнее известное, а при потере фикса - не оставляем устаревшее.    */
+	if (s_sec.has_sats != 0u) {
+		gps_nav.satellites_used = s_sec.sats;
+	}
+	else if (s_sec.nav == 0u) {
+		gps_nav.satellites_used = 0;
+	}
+
+	if (s_sec.nav == 0u) {
+		Gps_SetNoFix();               /* координаты/сигнал строго 0 (спутники -
+		                                 см. выше: GGA дала честное число)    */
+		return;
+	}
+
+	if (s_sec.has_utc != 0u) {
+		gps_nav.utc = s_sec.utc;
+	}
+	gps_nav.latitude  = s_sec.lat;  /* текущие значения - каждую секунду;     */
+	gps_nav.longitude = s_sec.lon;  /* в систему - раз в ~10 с (Publish)      */
+}
+
+/* GSV: сбор C/No (дБ-Гц) - 4-е поле каждого блока спутника (индексы полей
+   предложения 7, 11, 15, 19). Пустое поле = спутник виден, но не сопровождается
+   - ПРОПУСКАЕМ (нуль исказил бы среднее). За секунду может прийти несколько
+   GSV разных созвездий - копим в s_snr, расчёт в Gps_UpdateSignal.          */
+static void Gps_CollectGsv(const char *s)
+{
+	uint8_t idx;
+
+	for (idx = 7u; idx <= 19u; idx = (uint8_t)(idx + 4u)) {
+		const char *f = Nmea_Field(s, idx);
+		if (f == NULL) {
+			break;                  /* в предложении больше нет блоков */
+		}
+		if (Nmea_Field_Empty(f) != 0u) {
+			continue;
+		}
+		if (s_snr_cnt < GPS_SNR_MAX) {
+			s_snr[s_snr_cnt] = (uint8_t)atoi(f);
+			s_snr_cnt++;
+		}
+	}
+}
+
+/* «Золотая четвёрка»: четыре лучших C/No секунды (частичная сортировка
+   убыванием - полный sort не нужен), среднее арифметическое с округлением
+   до 0.1 дБ-Гц (целочисленно). КРИТИЧЕСКОЕ условие спеки: нет фикса ->
+   gps_nav.signal_db_hz ПРИНУДИТЕЛЬНО 0.                                    */
+static void Gps_UpdateSignal(void)
+{
+	uint32_t sum = 0;
+	uint8_t  k;
+	uint8_t  i;
+	uint8_t  j;
+
+	if ((gps_nav.navigation == 0u) || (s_snr_cnt == 0u)) {
+		gps_nav.signal_db_hz = 0.0f;
+		return;
+	}
+
+	k = (s_snr_cnt < 4u) ? s_snr_cnt : 4u;
+	for (i = 0; i < k; i++) {
+		uint8_t best = i;
+		for (j = (uint8_t)(i + 1u); j < s_snr_cnt; j++) {
+			if (s_snr[j] > s_snr[best]) {
+				best = j;
+			}
+		}
+		if (best != i) {
+			uint8_t t = s_snr[i];
+			s_snr[i] = s_snr[best];
+			s_snr[best] = t;
+		}
+		sum += s_snr[i];
+	}
+	/* x10, округление, /k, /10 - один знак после запятой без float-шума */
+	gps_nav.signal_db_hz = (float)((sum * 10u + (uint32_t)(k / 2u)) / (uint32_t)k) / 10.0f;
+}
+
+/* Публикация навигационных данных В СИСТЕМУ - каждые GPS_COORD_PUBLISH_MS
+   (~10 с минус допуск TOL: при 10-секундных кадрах Allystar точный порог
+   «бился» бы с периодом). Ритм ОБЩИЙ для обоих состояний (решение автора):
+   Lora_UpdateGPSTrack получает данные раз в ~10 с ВСЕГДА - при фиксе
+   (lat_scaled, lon_scaled, navigation=1), без фикса (0, 0, 0): обнулённые
+   координаты и тот же флаг. При потере НЕ возвращаемся раньше времени и НЕ
+   сбрасываем гейт - данные идут строго ритмично, валидность несёт флаг.
+   На стороне LoRa вызовы с flag=0 трек и счётчик fix_interval не трогают
+   (ранний выход в Lora_UpdateGPSTrack), gps_last_valid_* хранит последнюю
+   ВАЛИДНУЮ точку. КОНТЕКСТ: receiver_task (каждый кадр, решение - по тику). */
+static void Gps_Publish_Coords(void)
+{
+	/* Обнуления координат здесь НЕ нужно (замечание автора): инвариант «нет
+	   данных -> всё строго 0» держат Gps_CommitSecond (секунда без фикса) и
+	   ветка «модуль молчит/выключен» в Gps_Receive (Gps_SetNoFix). Publish
+	   только считает lat/lon_scaled из текущих latitude/longitude - при
+	   потере они уже нули, в LoRa уйдёт (0, 0, 0).                          */
+
+	/* Гейт ~10 с. s_coord_pub_once - «первая публикация уже была»: самый
+	   первый кадр после старта проходит сразу (иначе пришлось бы ждать,
+	   пока GetTick() перевалит за порог), далее - строго по ритму.       */
+	if ((s_coord_pub_once != 0u) &&
+		((GetTick() - s_coord_pub_tick) < (GPS_COORD_PUBLISH_MS - GPS_COORD_PUBLISH_TOL_MS))) {
+		return;                     /* ~10 с ещё не прошло (допуск - см. TOL) */
+	}
+	s_coord_pub_tick = GetTick();
+	s_coord_pub_once = 1u;
+
+	gps_nav.lat_scaled = (int32_t)(NmeaToDecimalDegrees(gps_nav.latitude)  * 10000000.0);
+	gps_nav.lon_scaled = (int32_t)(NmeaToDecimalDegrees(gps_nav.longitude) * 10000000.0);
+#if TEST_GPS
+	/* ПРЯМАЯ ПОДМЕНА масштабированных координат для теста (формат 1e-7 градуса,
+	   как ждёт Lora_UpdateGPSHistory) */
+	gps_nav.lat_scaled = (int32_t)(test_lats[test_gps_step] * 10000000.0);
+	gps_nav.lon_scaled = (int32_t)(test_lons[test_gps_step] * 10000000.0);
+
+	test_gps_step++;
+	if (test_gps_step >= 5) {
+		test_gps_step = 0;
+	}
+#endif
+#if CONFIG_LORA
+	/* Данные в LoRa раз в ~10 с: координаты + флаг навигации (при потере -
+	   0,0,0 «данные невалидны»; внутри Lora_UpdateGPSTrack свой счётчик
+	   fix_interval для истории трека - вызовы с flag=0 его не трогают).
+	   Флаг передаём ПЕРЕМЕННОЙ (правка автора 54167dd).                 */
+	Lora_UpdateGPSTrack(gps_nav.lat_scaled, gps_nav.lon_scaled, gps_nav.navigation);
+#endif
+}
+/* ЕДИНОЕ обслуживание «данных от модуля нет» (замечание автора: флаг не
+   должен «застывать» единицей, когда кадры перестали приходить). Строго
+   обнуляет выходы (спутников тоже нет - данных нет вовсе) и сообщает LoRa
+   (0, 0, 0) ОБЩИМ ~10-секундным ритмом: Gps_Publish_Coords зовётся каждый
+   проход receiver'а (10 мс), а гейт внутри неё держит ритм. Вызывается из
+   двух случаев Gps_Receive:
+     - модуль не инициализирован/выключен (Gps_DeInit, старт системы);
+     - нет кадров дольше окна свежести gps_fresh_window_ms() (антенна/
+       питание/UART; LOCOSYS 3.5 с, Allystar 20 с).
+   КОНТЕКСТ: receiver_task - gps_nav и LoRa по-прежнему пишет ОДИН поток.  */
+static void Gps_NoData_Service(void)
+{
+	Gps_SetNoFix();
+	gps_nav.satellites_used = 0;
+	Gps_Publish_Coords();
+}
+
+/* Запрос САМОЛЕЧЕНИЯ: валидных данных нет дольше GPS_REINIT_MS - скорее
+   всего MCU на неверной скорости (ошибка детекта) или модуль завис. Снимаем
+   флаг инициализации и сбрасываем детект: Gps_Run (поток measure) увидит
+   get_state_init_flag_gps()==0 и заново запустит Gps_Auto_Detect_Chip +
+   Gps_Init по своему 2-с таймеру - без перезагрузки MCU сходится к верной
+   скорости. Байтовые флаги пишутся из receiver, читаются из measure -
+   одиночный байт на Cortex-M33 атомарен. Мусор из накопителя сливаем,
+   чтобы детект стартовал с чистого буфера. КОНТЕКСТ: receiver_task.      */
+static void Gps_Reinit_Request(void)
+{
+	Gps_Init_flag         = 0;
+	Gps_flag_err          = 0;
+	Gps_Verification_Mode = 0;
+	Gps_Detect_State      = DETECT_STATE_START_115200;
+	Gps_Receive_flag_set(0);
+	buffer_uart_gps.TimeFlagRX    = 0;
+	buffer_uart_gps.count_byter_r = 0;
+	HAL_GPIO_WritePin(GPIOB, GNSS_RST_Pin, GPIO_PIN_RESET);
+}
+
 void Gps_Receive(void)
 {
-	static uint8_t soft_rate_counter = 0;
-    uint16_t len = 0;
+    /* СНИМОК кадра: +1 байт под гарантированный концевой '\0'. static -
+       функция зовётся из единственного потока receiver_task.              */
+    static uint8_t gps_frame[sizeof(buffer_uart_gps.receive) + 1u];
+    uint16_t snap_len;
+    TX_INTERRUPT_SAVE_AREA;
+
     if (get_state_init_flag_gps() == 0) {
+        Gps_NoData_Service();   /* модуль выключен/не инициализирован */
         return;
     }
 
-#if 0 // TEST_GPS
-    uint8_t * data_gps = test_gps;
-#else
-    uint8_t * data_gps = buffer_uart_gps.receive;
-#endif
-
     if (buffer_uart_gps.TimeFlagRX) {
-        buffer_uart_gps.TimeFlagRX = 0;
+        /* Снимок кадра и освобождение накопителя - одной короткой критической
+           секцией (TX_DISABLE): пока разбираем копию, ISR уже может копить
+           СЛЕДУЮЩИЙ кадр с нулевого байта - сообщения не теряются, даже если
+           receiver задержался и разбор наложился на новый всплеск (без
+           снимка хвостовая очистка стёрла бы его начало). Секция = memcpy +
+           memset ~768 Б, единицы мкс; байт UART на 115200 живёт ~87 мкс -
+           RXNE не переполняется. КОНТЕКСТ: поток.                          */
+        TX_DISABLE;
+        buffer_uart_gps.TimeFlagRX    = 0;
+        snap_len                      = buffer_uart_gps.count_byter_r;
+        memcpy(gps_frame, buffer_uart_gps.receive, snap_len);
+        gps_frame[snap_len]           = '\0';
+        memset(buffer_uart_gps.receive, 0, sizeof(buffer_uart_gps.receive));
+        buffer_uart_gps.count_byter_r = 0;
+        Gps_Receive_flag_set(0);
+        TX_RESTORE;
 
-        if (strstr((char*)data_gps, "GLL") != NULL) {
-            // === ПРОГРАММНЫЙ ФИЛЬТР НА 10 СЕКУНД ДЛЯ LOCOSYS ===
-            if (Gps_Chip_Type == CHIP_LOCOSYS_AIROHA_NEW){
-                soft_rate_counter++;
+#if 0 // TEST_GPS
+        const uint8_t *data_gps = test_gps;
+#else
+        const uint8_t *data_gps = gps_frame;
+#endif
 
-                // Если 10 секунд еще не прошло — просто очищаем буфер и выходим.
-                // Никаких вычислений atof и отправки в LoRa не происходит.
-                if (soft_rate_counter < 10){
-                    len = buffer_uart_gps.count_byter_r;
-                    buffer_uart_gps.count_byter_r = 0;
-                    memset(&buffer_uart_gps.receive, 0, len);
-                    Gps_Receive_flag_set(0);
-                    return;
+        /* === СПЕКА NMEA (ОБЩАЯ для LOCOSYS и Allystar - оба чипа настроены
+           в Gps_Init на GGA + GSV; LOCOSYS 1 Гц, Allystar 1 раз в 10 с):
+           обрабатываются GGA и GSV, плюс GLL как РЕЗЕРВНЫЙ источник
+           координат - только если в кадре нет ни одной GGA (GGA
+           авторитетнее: в ней качество фикса и спутники). Прочие
+           предложения пропускаются (в снимок они и не попали - фильтр ISR).
+
+           Кадр - не обязательно одна секунда: при задержке receiver'а в
+           буфере копится несколько секунд подряд, а при переполнении
+           (768 Б) хвост обрезан. Обход ПОПРЕДЛОЖЕНЧЕСКИЙ:
+             - предложение = от '$' до следующего '$' / конца снимка;
+             - неполное (нет '*' и перевода строки - обрезанный хвост)
+               ПРОПУСКАЕТСЯ: парсить огрызок хуже, чем потерять;
+             - GGA/GLL - граница секунды: парсинг В ТЕНЬ s_sec (следующая
+               секунда перезаписывает предыдущую целиком) + сброс сборщика
+               C/No (накопление внутри секунды не прерывается).
+           Цикл ТОЛЬКО ПАРСИТ: закрытие секунды (коммит тени + сигнал +
+           публикация) - СТРОГО ОДИН РАЗ ниже, на выходе из функции. === */
+        const char *p = (const char *)data_gps;
+        uint8_t frame_has_gga = 0u;
+
+        s_snr_cnt   = 0;
+        s_sec.valid = 0u;                   /* тень секунды - с чистого листа */
+
+        while (*p != '\0') {
+            const char *end;
+
+            if (*p != '$') {
+                p++;
+                continue;
+            }
+            end = p + 1;                    /* граница: следующий '$' или '\0' */
+            while ((*end != '\0') && (*end != '$')) {
+                end++;
+            }
+
+            if (Nmea_SentenceComplete(p, end) != 0u) {
+                if (Nmea_IsType(p, "GGA") != 0u) {
+                    Gps_ParseGga(p);        /* в тень: секунда перезаписывается */
+                    frame_has_gga = 1u;     /* есть GGA - GLL в этом кадре игнор */
+                    s_snr_cnt = 0;          /* НОВАЯ GGA = новая секунда: сбор C/No заново */
                 }
-                soft_rate_counter = 0;
-            }
-
-
-            parsing_gll(data_gps);
-#if CONFIG_LORA
-                g_lat_scaled = NmeaToDecimalDegrees(Latitude) * 10000000.0;
-                g_lon_scaled = NmeaToDecimalDegrees(Longitude) * 10000000.0;
-#if TEST_GPS
-                // ПРЯМАЯ ПОДМЕНА МАСШТАБИРОВАННЫХ КООРДИНАТ ДЛЯ ТЕСТА
-                // Умножаем тестовые double на 1e7, чтобы они соответствовали формату Lora_UpdateGPSHistory
-                g_lat_scaled = (int32_t)(test_lats[test_gps_step] * 10000000.0);
-                g_lon_scaled = (int32_t)(test_lons[test_gps_step] * 10000000.0);
-
-                test_gps_step++;
-                if (test_gps_step >= 5) {
-                    test_gps_step = 0;
+                else if ((Nmea_IsType(p, "GLL") != 0u) && (frame_has_gga == 0u)) {
+                    Gps_ParseGll(p);        /* резервный источник (конфиг без GGA) */
+                    s_snr_cnt = 0;          /* GLL - тоже граница секунды       */
                 }
-#endif
-#endif
-            // Проверка валидности и ненулевых координат
-            if ((g_lat_scaled != 0) && (g_lon_scaled != 0)) {
-                Gps_flag_navigation = 1;
+                else if ((Nmea_IsType(p, "GSV") != 0u) && (s_sec.valid != 0u)) {
+                    Gps_CollectGsv(p);      /* накопление C/No текущей секунды  */
+                }
             }
-            else {
-                Gps_flag_navigation = 0;
-            }
-#if CONFIG_LORA
-			// Вызов обновления GPS History с уже готовыми int32_t значениями
-			Lora_UpdateGPSTrack(g_lat_scaled, g_lon_scaled);
-#endif
-			buffer_uart_gps.TimerReceive = GetTick();
-			Gps_flag_err = 0;
+            p = end;
         }
 
-        len = buffer_uart_gps.count_byter_r;
-        buffer_uart_gps.count_byter_r = 0;
-        memset(&buffer_uart_gps.receive[0], 0, len);
-        Gps_Receive_flag_set(0);
+        /* ЗАКРЫТИЕ СЕКУНДЫ - СТРОГО ОДИН РАЗ на кадр, ПОСЛЕ цикла (требование
+           автора): даже если в буфер натекло 2-3 секунды, Gps_UpdateSignal и
+           Gps_Publish_Coords вызываются один раз - по последней полной
+           секунде; 10-секундный гейт публикации от этого не «тикает» лишнего.
+           Кадр без единой полной GGA/GLL (обрезки) globals НЕ трогает.     */
+        if (s_sec.valid != 0u) {
+            s_last_data_tick = GetTick();   /* есть ВАЛИДНАЯ секунда - данные свежи */
+            Gps_CommitSecond();             /* тень -> gps_nav (инвариант обнуления) */
+            Gps_UpdateSignal();             /* «золотая четвёрка»; нет фикса -> 0 */
+            Gps_Publish_Coords();           /* в систему - раз в ~10 с (гейт по тику) */
+        }
+
+        buffer_uart_gps.TimerReceive = GetTick();
+        Gps_flag_err = 0;
     }
     uint32_t TimerErrRreceive = GetTick() - buffer_uart_gps.TimerReceive;
     if(TimerErrRreceive > 20000){
-    	Gps_flag_err = 1;
+        Gps_flag_err = 1;         /* статус ERR_GPS - консервативные 20 с     */
     }
-}
 
-//===========================================================================================================================
-void parsing_gga(uint8_t *data)
-{
-		uint16_t pos = 0;
-		pos = Search_text(data, "GGA");
-		pos += Search_text(&data[pos], ",");
-		//
-		Time_coord  = atof((char *)&data[pos]);
-		pos += Search_text(&data[pos], ",");
-		//
-		Latitude  = atof((char *)&data[pos]);
+    /* СВЕЖЕСТЬ данных меряем по последней ВАЛИДНОЙ секунде (s_last_data_tick,
+       закрытие полной GGA/GLL), а не по TimerReceive: мусорные кадры (неверная
+       скорость, чужие предложения) закрываются и обновляют TimerReceive, но
+       валидных секунд не содержат - gps_nav при этом «застывает» с фиксом.
+       Нет свежих данных (окно чипа: LOCOSYS 3.5 с, Allystar 20 с) - выходы
+       СТРОГО ноль и (0, 0, 0) в LoRa общим ~10-с ритмом (гейт внутри
+       Gps_Publish_Coords ограничивает частоту при вызове каждый проход).   */
+    uint32_t data_age = GetTick() - s_last_data_tick;
+    if (data_age > gps_fresh_window_ms()) {
+        Gps_NoData_Service();
+    }
 
-		pos += Search_text(&data[pos], ",");
-		pos += Search_text(&data[pos], ",");
-		//
-		Longitude = atof((char *)&data[pos]);
-}
-
-void parsing_gll(uint8_t *data)
-{
-		uint16_t pos = 0;
-		pos = Search_text(data, "GLL");
-		pos += Search_text(&data[pos], ",");
-		//
-		Latitude  = atof((char *)&data[pos]);
-
-		pos += Search_text(&data[pos], ",");
-		if(data[pos] == 'S'){
-			Latitude *= (-1);
-		}
-		pos += Search_text(&data[pos], ",");
-		//
-		Longitude = atof((char *)&data[pos]);
-
-		pos += Search_text(&data[pos], ",");
-		if(data[pos] == 'W'){
-			Longitude *= (-1);
-		}
-		pos += Search_text(&data[pos], ",");
-		//
-		Time_coord  = atof((char *)&data[pos]);
-}
-
-void parsing_rmc(uint8_t *data)
-{
-		uint16_t pos = 0;
-		pos = Search_text(data, "RMC");
-		pos += Search_text(&data[pos], ",");
-		//
-		Time_coord  = atof((char *)&data[pos]);
-		pos += Search_text(&data[pos], ",");
-		pos += Search_text(&data[pos], ",");
-		//
-		Latitude  = atof((char *)&data[pos]);
-
-		pos += Search_text(&data[pos], ",");
-		pos += Search_text(&data[pos], ",");
-		//
-		Longitude = atof((char *)&data[pos]);
+    /* САМОЛЕЧЕНИЕ: GPS_REINIT_MS (40 с) без единой валидной секунды - модуль
+       на неверной скорости/завис/в линии сплошной мусор: запрос повторной
+       инициализации (детект чипа + конфиг заново), без перезагрузки MCU.   */
+    if (data_age > GPS_REINIT_MS) {
+        Gps_Reinit_Request();
+    }
 }
 
 #endif

@@ -22,12 +22,12 @@
 #include "app_azure_rtos.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "audio_player.h"
-#include "vector_tasks.h"
-#include "extstore.h"
-#include "vector_config.h"
-#include "vector_log.h"
-#include "main.h"
+/* Инклуды проекта - В ОДНОМ МЕСТЕ (агрегатор main_vector.h): vlog/extstore,
+   audio_player (audio_init), vector_tasks (vector_tasks_init), vector_config/
+   log, main.h. Поток LVGL Task здесь больше НЕ создаётся (перенесён в
+   vector_tasks_init, main_vector.c) - Menu/Notify/TFT/lvgl этому файлу
+   не нужны.                                                                  */
+#include "main_vector.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -37,14 +37,8 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-/* Размеры стека для задач (в байтах) */
-#define LVGL_STACK_SIZE    4096
-
-/* Дескриптор потока ThreadX */
-static TX_THREAD lvgl_thread;
-
-/* Выделение памяти под стек потока (выравнивание обязательно для ThreadX) */
-static uint8_t lvgl_stack[LVGL_STACK_SIZE]   __attribute__((aligned(8)));
+/* Пусто: LVGL_STACK_SIZE/lvgl_thread/lvgl_stack переехали в main_vector.c
+   (VECTOR_TASKS_LVGL_* / lvgl_task_handler / lvgl_task_stack).               */
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -71,26 +65,7 @@ static TX_BYTE_POOL tx_app_byte_pool;
 
 /* Private function prototypes -----------------------------------------------*/
 /* USER CODE BEGIN PFP */
-/* ---------------------------------------------------------------------------
- * Поток для дисплея и LVGL. Воспроизведением владеет поток "Audio Player" из
- * audio_player.c (создаётся в audio_init()), отдельный звуковой поток здесь
- * больше не нужен и удалён вместе со своими счётчиками.
- * -------------------------------------------------------------------------*/
-void lvgl_thread_entry(ULONG thread_input)
-{
-  (void)thread_input;
-  /* Тут в будущем инициализируем LVGL и дисплей */
-  /* lv_init(); */
-
-  while (1)
-  {
-    /* Вызов периодического обработчика таймеров LVGL */
-    /* lv_timer_handler(); */
-
-    /* Пока LVGL нет, поток только жрёт CPU: до подключения LVGL спим подольше. */
-    tx_thread_sleep(TX_TIMER_TICKS_PER_SECOND);   /* 1 с */
-  }
-}
+/* Пусто: lvgl_thread_entry перенесён в main_vector.c (lvgl_task_function).   */
 /* USER CODE END PFP */
 
 /**
@@ -104,24 +79,16 @@ VOID tx_application_define(VOID *first_unused_memory)
   /* Порядок важен:
        0) vlog_init - консольный лог (USART1), чтобы шаги ниже были видны
        1) ext_init  - мьютекс шины flash + сканирование журнала (до потоков!)
-       2) audio_init- читает sounds.bin, создаёт поток плеера
-       3) vector_tasks_init - потоки "Receiver Task" (приём/парсинг UART)
-                          и "Measure Task" (периодика прибора)      */
+       2) audio_init- читает sounds.bin, создаёт поток "Audio Player"
+       3) vector_tasks_init - ВСЕ потоки прибора: "Receiver Task" (приём/
+          парсинг UART), "Measure Task" (периодика), "LVGL Task" (дисплей/
+          индикация - перенесён сюда из tx_application_define, вопрос автора
+          п.1: создание потоков единообразно, в init-функциях своих модулей)
+          и потоки модулей обмена по их CONFIG_*                       */
   vlog_init();
   ext_init();
   audio_init();
   vector_tasks_init();
-
-  /* Создаем поток для Графики LVGL (Приоритет 15 - средний). Звук целиком
-     живёт в потоке "Audio Player" из audio_player.c (создан в audio_init). */
-  if (tx_thread_create(&lvgl_thread, "LVGL Task", lvgl_thread_entry, 0,
-                       lvgl_stack, LVGL_STACK_SIZE,
-                       15, 15, TX_NO_TIME_SLICE, TX_AUTO_START) != TX_SUCCESS)
-  {
-    /* USER CODE BEGIN LvglThread_Error */
-    while (1) { }
-    /* USER CODE END LvglThread_Error */
-  }
   /* USER CODE END  tx_application_define_1 */
 #if (USE_STATIC_ALLOCATION == 1)
   UINT status = TX_SUCCESS;

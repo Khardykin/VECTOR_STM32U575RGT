@@ -88,8 +88,8 @@ extern "C" {
    аргументы databits/stopbits макросом игнорируются. Реализация
    Uart_SetBaudrate() - в vector_macros.c.                                  */
 #define UART_OK							HAL_OK
-#define Uart_Init(x1)						HAL_UART_Init(x1)
-#define Uart_Enable_IT(x1,x2)				__HAL_UART_ENABLE_IT(x1,x2)
+#define Uart_Init(x1)					HAL_UART_Init(x1)
+#define Uart_Enable_IT(x1,x2)			__HAL_UART_ENABLE_IT(x1,x2)
 #define UART_IT_RX_ERR					UART_IT_ERR
 #define UART_IT_RX_BYTE					UART_IT_RXNE
 #define USART_DATA_8BITS				(8u)
@@ -98,20 +98,31 @@ extern "C" {
 
 void Uart_SetBaudrate(UART_HandleTypeDef *huart, uint32_t baud);
 
+/* --- Внешняя flash (spiflash/extstore): коды возврата -----------------------
+   API spiflash возвращает HAL_StatusTypeDef; библиотеки (audio_player)
+   сравнивают результаты через эти макросы, не называя HAL напрямую -
+   тот же подход, что SPI_OK/i2c_status_type выше.                            */
+#define sf_status_type					HAL_StatusTypeDef
+#define SF_OK							HAL_OK
+#define SF_ERROR						HAL_ERROR
+
 #define READ_PIN_IN(x)  	(LL_GPIO_IsInputPinSet(x##_GPIO_Port, x##_Pin))
 #define READ_PIN_OUT(x)  	(LL_GPIO_IsOutputPinSet(x##_GPIO_Port, x##_Pin))
 #define SET_OFF(x)  		LL_GPIO_ResetOutputPin(x##_GPIO_Port, x##_Pin);
 #define SET_ON(x)   		LL_GPIO_SetOutputPin(x##_GPIO_Port, x##_Pin);
 #define SET_TGL(x)			LL_GPIO_TogglePin(x##_GPIO_Port, x##_Pin);
 
-#define USART_COM			(huart4)
-#define USART_DEBUG			(huart4)
+#define USART_COM			(huart3)
+#define USART_DEBUG			(huart3)
+//#define USART_BLE			(huart3)
+#define USART_RF			(huart4)
 
 
-#define BUTTON_1_EXTI_LINE 	LL_EXTI_LINE_1
-#define BUTTON_2_EXTI_LINE 	LL_EXTI_LINE_2
-#define BUTTON_3_EXTI_LINE 	LL_EXTI_LINE_3
+#define BUTTON_1_EXTI_LINE 	LL_EXTI_LINE_2
+#define BUTTON_2_EXTI_LINE 	LL_EXTI_LINE_3
+#define BUTTON_3_EXTI_LINE 	LL_EXTI_LINE_1
 #define ACCEL_INT_EXINT_LINE LL_EXTI_LINE_11
+
 #define error_status 		ErrorStatus
 #define I2C_OK				HAL_OK
 /* USER CODE END EM */
@@ -138,18 +149,14 @@ void Error_Handler(void);
 #define USART2_RX_LTE_GPIO_Port GPIOA
 #define CS_FLASH_Pin GPIO_PIN_4
 #define CS_FLASH_GPIO_Port GPIOA
-#define USART3_TX_BLE_Pin GPIO_PIN_4
-#define USART3_TX_BLE_GPIO_Port GPIOC
-#define USART3_RX_BLE_Pin GPIO_PIN_5
-#define USART3_RX_BLE_GPIO_Port GPIOC
 #define STATE_LED_Pin GPIO_PIN_0
 #define STATE_LED_GPIO_Port GPIOB
-#define BUTTON_1_Pin GPIO_PIN_1
+#define BUTTON_3_Pin GPIO_PIN_1
+#define BUTTON_3_GPIO_Port GPIOB
+#define BUTTON_3_EXTI_IRQn EXTI1_IRQn
+#define BUTTON_1_Pin GPIO_PIN_2
 #define BUTTON_1_GPIO_Port GPIOB
-#define BUTTON_1_EXTI_IRQn EXTI1_IRQn
-#define BUTTON_2_Pin GPIO_PIN_2
-#define BUTTON_2_GPIO_Port GPIOB
-#define BUTTON_2_EXTI_IRQn EXTI2_IRQn
+#define BUTTON_1_EXTI_IRQn EXTI2_IRQn
 #define LCD_DC_Pin GPIO_PIN_10
 #define LCD_DC_GPIO_Port GPIOB
 #define LCD_RST_Pin GPIO_PIN_12
@@ -162,6 +169,7 @@ void Error_Handler(void);
 #define ALRT_GPIO_Port GPIOC
 #define CHARGE_STATE_Pin GPIO_PIN_8
 #define CHARGE_STATE_GPIO_Port GPIOC
+#define CHARGE_STATE_EXTI_IRQn EXTI8_IRQn
 #define SD_MODE_Pin GPIO_PIN_9
 #define SD_MODE_GPIO_Port GPIOC
 #define ALARM_LED_1_Pin GPIO_PIN_11
@@ -170,15 +178,16 @@ void Error_Handler(void);
 #define ALARM_LED_2_GPIO_Port GPIOA
 #define VIBRO_Pin GPIO_PIN_15
 #define VIBRO_GPIO_Port GPIOA
+#define USART3_TX_BLE_Pin GPIO_PIN_10
+#define USART3_TX_BLE_GPIO_Port GPIOC
 #define ACCEL_INT_Pin GPIO_PIN_11
 #define ACCEL_INT_GPIO_Port GPIOC
+#define ACCEL_INT_EXTI_IRQn EXTI11_IRQn
 #define BLE_RESET_Pin GPIO_PIN_12
 #define BLE_RESET_GPIO_Port GPIOC
-#define BUTTON_3_Pin GPIO_PIN_3
-#define BUTTON_3_GPIO_Port GPIOB
-#define BUTTON_3_EXTI_IRQn EXTI3_IRQn
-#define GNSS_MODE_Pin GPIO_PIN_4
-#define GNSS_MODE_GPIO_Port GPIOB
+#define BUTTON_2_Pin GPIO_PIN_3
+#define BUTTON_2_GPIO_Port GPIOB
+#define BUTTON_2_EXTI_IRQn EXTI3_IRQn
 #define GNSS_RST_Pin GPIO_PIN_5
 #define GNSS_RST_GPIO_Port GPIOB
 
