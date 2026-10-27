@@ -30,7 +30,7 @@
   *          Button_Menu()). Вызовы (замечание автора п.5 - по образцу
   *          indication_task_function из Avis_main.c): Menu_Init() - из
   *          Vector_Run_Pre_Init(); Vector_Run_Indication() - из потока LVGL
-  *          Task (app_azure_rtos.c) по timer.flag_100ms, внутри по device_turn
+  *          Task (main_vector.c) по timer.flag_100ms, внутри по device_turn
   *          вызывает Menu_Run(). В Measure Task меню больше не живёт.
   *          Приоритет жестов ПОСТОЯННЫЙ (замечание автора п.3):
   *          Button1 > Button2 > Button3, внутри кнопки LONG > SHORT.
@@ -55,10 +55,18 @@ extern "C" {
 typedef enum
 {
   SCREEN_START = 0,        /* ui_ScreenStart        - заставка при включении  */
-  SCREEN_MAIN,             /* ui_ScreenHeadMain     - главный (Avis: MEASURE) */
-  SCREEN_MEASUREMENTS,     /* ui_ScreenMeasurements - измерения               */
+  //------------------------------------------------------------------------------
+  SCREEN_MEASURE,     	/* ui_ScreenMeasurements - измерения               */
+  //------------------------------------------------------------------------------
   SCREEN_MENU,             /* ui_ScreenMenu         - меню (скролл пунктов)   */
-  SCREEN_TEST_SOUND,       /* ui_ScreenTestSound    - тест звука              */
+  //------------------------------------------------------------------------------
+  SCREEN_SETTING,
+  SCREEN_INFO_DEVICE,
+  SCREEN_CONNECT_DEVICE,
+  //------------------------------------------------------------------------------
+  SCREEN_VOICE_MESSAGE,
+  SCREEN_TEXT_MESSAGE,
+  //------------------------------------------------------------------------------
   SCREEN_COUNT
 } screen_t;
 
@@ -92,6 +100,7 @@ typedef struct
 
 extern volatile menu_status_t menu_status;
 
+extern time_t   tmp_current; // Время текущее
 /* Инициализация: SCREEN_START, сброс жестов/таймеров. КОНТЕКСТ: поток
    Measure Task (из Vector_Run_Pre_Init, один раз).                          */
 void Menu_Init(void);
@@ -102,6 +111,8 @@ void Menu_Init(void);
    проход (50 мс). НЕ блокируется.                                           */
 void Menu_Run(void);
 
+void Button_Run_Backlight(void);
+
 /* Перейти на экран (счётчики + лог; отрисовка - следующий цикл Menu_Draw).
    КОНТЕКСТ: поток LVGL Task (indication).                                   */
 void Menu_GoTo(uint8_t screen);
@@ -111,13 +122,16 @@ void Menu_GoTo(uint8_t screen);
    КОНТЕКСТ: поток.                                                          */
 uint8_t Menu_Gesture(uint8_t button);
 
-/* WEAK-хуки (заменит LVGL-порт / слой индикации):
-   Menu_Draw()        - аналог DisplayIndication/LCD_Fill_Template: обновить
-                        виджеты текущего экрана ЦЕЛИКОМ каждый цикл (при смене
-                        screen порт делает lv_screen_load внутри Menu_Draw).
+/* Точки отрисовки/цикла (Menu_Draw с коммита автора «up menu tft» - НЕ weak):
+   Menu_Draw()        - аналог DisplayIndication из Avis: ЦЕЛИКОМ обновляет
+                        экран каждый проход (время, LCD_Fill_Template - смена
+                        экрана/поворот/язык, LCD_Battery с фазой мигания,
+                        покранный switch LCD_Menu/LCD_SubMenuInfo/
+                        LCD_SubMenuSetting, ui_apply_visibility).
    Vector_Run_Indication() - аналог Avis_Run_Indication: switch(device_turn),
-                        ON/ON_1 -> Menu_Run(); вызывается из LVGL Task по
-                        timer.flag_100ms (100 мс).                          */
+                        ON/ON_1 -> Menu_Run(); OFF -> Button_Run_Start()
+                        (включение долгим нажатием + ui_lv_init); вызывается
+                        из LVGL Task по timer.flag_100ms (100 мс).          */
 void Menu_Draw(void);
 void Vector_Run_Indication(void);
 

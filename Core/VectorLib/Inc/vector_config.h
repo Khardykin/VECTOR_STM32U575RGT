@@ -18,7 +18,7 @@
  * Ловится ОБА фронта, уровень пина читается в обработчике (антидребезг
  * по вашей схеме), см. audio_demo.c.                                        */
 #ifndef VECTOR_AUDIO_DEMO_KEYS
-#define VECTOR_AUDIO_DEMO_KEYS      1
+#define VECTOR_AUDIO_DEMO_KEYS      0
 #endif
 
 /* --- Сколько раз ПОВТОРЯТЬ сбойное ЧТЕНИЕ внешней flash --------------------
@@ -110,7 +110,7 @@
  * Flash одна и у звука (чтение, поток Audio Player), и у журнала/конфига
  * (запись, Measure Task). Бесконечное ожидание мьютекса замораживало бы поток
  * измерений вместе с датчиками и *_Run() (бывшие TODO в extstore.c и
- * Vector_main.c), поэтому все ожидания ограничены (схема «окно тишины»):
+ * main_vector.c), поэтому все ожидания ограничены (схема «окно тишины»):
  *   VECTOR_EXT_LOCK_READ_MS  - сколько читателю (ext_read плеера, cfg_load,
  *                              log_read/log_find_by_time журнала) разрешено
  *                              ждать шину, мс. 250 мс
@@ -257,7 +257,7 @@
 #define VECTOR_AUDIO_LOOP_PAUSE_MS 500u
 #endif
 
-/* --- РАБОЧЕЕ: потоки прибора (Vector_main.c, по образцу Avis_main.c) -------
+/* --- РАБОЧЕЕ: потоки прибора (main_vector.c, по образцу Avis_main.c) -------
  * Два потока, как на другом приборе:
  *   "Receiver Task" - приём и парсинг ПО КАЖДОМУ UART: command_message() (COM),
  *                     Lora_Receive() (LoRa), Ble_Receive(), Lte_Receive(),
@@ -356,6 +356,275 @@
 #define VECTOR_TASKS_LTE_DELAY_MS        50u
 #endif
 
+/* --- Поток дисплея/индикации (LVGL Task) --------------------------------
+ *  (вопрос автора: «почему создание потоков для остальных модулей внутри
+ *  функций их файлов, а для LVGL прямо в tx_application_define?» - теперь
+ *  ЕДИНООБРАЗНО: поток создаёт vector_tasks_init() в main_vector.c, рядом с
+ *  receiver/measure/BLE/LoRa/LTE, а не «сбоку» в app_azure_rtos.c).
+ *  Макросы - в общем ряду VECTOR_TASKS_*; стек в БАЙТАХ (ThreadX), приоритет
+ *  по прежней схеме: audio=10 > BLE=11 > rcv=LoRa=LTE=12 > measure=13 > LVGL=15
+ *  (индикация уступает обмену, 15 - средний приоритет, как было в ST-шаблоне).
+ *  DELAY - период сна потока: 10 мс, тик движка индикации Alert_IndicationTick(). */
+#ifndef VECTOR_TASKS_LVGL_PRIORITY
+#define VECTOR_TASKS_LVGL_PRIORITY       15u
+#endif
+#ifndef VECTOR_TASKS_LVGL_STACK
+#define VECTOR_TASKS_LVGL_STACK          4096u
+#endif
+#ifndef VECTOR_TASKS_LVGL_DELAY_MS
+#define VECTOR_TASKS_LVGL_DELAY_MS       10u
+#endif
+
+/* --- СТАТУСЫ И ТРЕВОГИ (Alert_vector.c) ----------------------------------
+ *  Неподвижность (обездвиженность), отсутствие устройств комплекта
+ *  (СИЗ/ГА/браслет), «ОСТОРОЖНО! ГАЗ!», «ВСЕМ НА ВЫХОД», сообщение сервера.
+ *  Модель: СТАТУС (признак) и ИНДИКАЦИЯ (звук/свет/вибро) - РАЗНЫЕ сущности:
+ *  зелёная кнопка гасит индикацию (квитирование), статус живёт, пока живо
+ *  условие (движение не появилось / связь не восстановилась / сервер не снял
+ *  бит). Значения по умолчанию - здесь; рабочие (настраиваемые) лежат в
+ *  Sns_Cfg_struct.Config_common (Immobility_*, Devices_Expected, Alert_Flags),
+ *  макросы ниже - только то, что НЕ меняется с сервера/меню.                 */
+#ifndef ALERT_TICK_MS
+#define ALERT_TICK_MS                    100u  /* период Alert_Tick, мс      */
+#endif
+
+/* Опрос акселерометра на движение: генераторы прерываний LIS3DH заняты
+   (INT1 - 6D-ориентация экрана, INT2 - free-fall), поэтому движение ловим
+   ОПРОСОМ из Measure Task (владелец I2C1) с периодом 100 мс - резко
+   встряхнутый трекер даёт 2..3 g и гарантированно попадает в выборку.      */
+#ifndef ALERT_MOTION_POLL_MS
+#define ALERT_MOTION_POLL_MS             100u
+#endif
+
+/* Порог движения по умолчанию, мг (для Config_common.Immobility_Ths_mg,
+   когда в конфиге 0). Акселерометр в HR-режиме, шкала +-4g: шаг 32 мг.     */
+#ifndef ALERT_MOTION_THS_MG_DEF
+#define ALERT_MOTION_THS_MG_DEF          250u
+#endif
+
+/* Значения по умолчанию для настроек неподвижности (DefaultConfig):
+   окно без движения -> статус; предаварийный таймер -> инцидент на сервер. */
+#ifndef ALERT_IMMOB_WINDOW_S_DEF
+#define ALERT_IMMOB_WINDOW_S_DEF         120u  /* 2 мин без движения         */
+#endif
+#ifndef ALERT_IMMOB_PREALARM_S_DEF
+#define ALERT_IMMOB_PREALARM_S_DEF       60u   /* 1 мин на реакцию сотрудника*/
+#endif
+#ifndef ALERT_IMMOB_ENABLE_DEF
+#define ALERT_IMMOB_ENABLE_DEF           1u    /* функция включена с завода  */
+#endif
+
+/* Маска ожидаемых устройств комплекта по умолчанию (DefaultConfig).
+   Решение автора: состав комплекта берётся АВТОМАТИЧЕСКИ из MAC-таблицы
+   BLE-модуля (MACSET/MSDGETALL, DevType: 2 = СИЗ, 3 = браслет, 4 = AVIS) -
+   её возвращает Ble_ExpectedDevices() (Ble_vector.c) и Alert_vector.c
+   объединяет с этим полем по ИЛИ. Поле - РУЧНОЕ дополнение/переопределение
+   (конфигуратор), дефолт 0 = ничего не ждём, пока таблица не прочитана:
+   ложных «нет СИЗ/ГА/браслета» не будет. Биты - ALERT_DEV_EXPECT_*.       */
+#ifndef ALERT_DEVICES_EXPECTED_DEF
+#define ALERT_DEVICES_EXPECTED_DEF       0x0000u
+#endif
+
+/* Свежесть данных BLE-телеметрии для статуса «нет X»: берём TTL протокола
+   (Ble_telemetry считается свежей BLE_TELEMETRY_TTL_MS = 5 мин).           */
+#ifndef ALERT_DEV_STALE_MS
+#define ALERT_DEV_STALE_MS               300000u
+#endif
+
+/* «Зелёная кнопка» квитирования: номер кнопки прибора (1..3). Автор:
+   «Индикация может быть снята вручную нажатием на зеленую кнопку на
+   трекере» - какая из трёх кнопок зелёная, УТОЧНИТЬ (пока Button1: она же
+   зеркалится в button_sos, LONG не занят в навигации).                     */
+#ifndef ALERT_ACK_BUTTON
+#define ALERT_ACK_BUTTON                 1u
+#endif
+
+/* Маркеры классификации текста downlink-сообщения (LoRa v4 п.7.1: сервер
+   шлёт свободный текст CP1251 из каталога PTS). Совпал маркер -> статус с
+   голосом; не совпал -> ALERT_MESSAGE (сигнал сообщения).                  */
+#define ALERT_MSG_MARK_GAS               "ОСТОРОЖНО! ГАЗ"
+#define ALERT_MSG_MARK_EVACUATION        "ВСЕМ НА ВЫХОД"
+#define ALERT_MSG_MARK_ID                "ID"       /* «... ID 123» -> параметр */
+
+/* --- ЗВУКИ ТРЕВОГ: КАРТА РОЛЕЙ (автор добавит клипы позже) -----------------
+ *  Сейчас голоса НЕТ: ALERT_SND_NONE = 0xFFFF, и Alert_vector.c не выставляет
+ *  бит NOTIFY_CH_SOUND - индикация идёт писком BEEP (внутренняя flash, доступен
+ *  всегда) + свет/вибро. Как только клипы появятся, голос включится сам:
+ *  достаточно заменить ALERT_SND_NONE на индекс клипа (notify_phase_t.sound_idx
+ *  - это номер SND_* из audio_ids.h, его играет audio_play_now()).
+ *
+ *  5 ролей из списка автора и рекомендуемые имена файлов (порядок в команде
+ *  сборки задаёт номера SND_*, поэтому имена - заодно и порядок):
+ *    роль                     макрос                 файл в tools/
+ *    1 «Внимание, загазованность»  ALERT_SND_GAS        alert_gas.wav
+ *    2 «Внимание, всем на выход»   ALERT_SND_EVACUATION alert_evacuation.wav
+ *    3 сигнал тревоги (период.)    ALERT_SND_ALARM      alert_alarm.wav
+ *    4 сигнал сообщения            ALERT_SND_MESSAGE    alert_message.wav
+ *    5 сигнал звонка               ALERT_SND_RING       alert_ring.wav
+ *
+ *  ПОРЯДОК ПОДКЛЮЧЕНИЯ (audio_ids.h СОЗДАЁТСЯ СКРИПТОМ - руками не править):
+ *    1. положить 5 wav в tools/ (рядом с имеющимися);
+ *    2. python tools\pack_sounds.py tools\*.wav --out tools\sounds.bin
+ *       -> пересоберётся tools/sounds.bin (+ .manifest.txt) и ПЕРЕГЕНЕРИРУЕТСЯ
+ *       Core/VectorLib/Src/Audio/Inc/audio_ids.h с SND_ALERT_GAS и т.д.;
+ *    3. в ЭТОМ файле заменить ALERT_SND_NONE на имена из нового audio_ids.h:
+ *         #define ALERT_SND_GAS        SND_ALERT_GAS
+ *         #define ALERT_SND_EVACUATION SND_ALERT_EVACUATION
+ *         #define ALERT_SND_ALARM      SND_ALERT_ALARM
+ *         #define ALERT_SND_MESSAGE    SND_ALERT_MESSAGE
+ *         #define ALERT_SND_RING       SND_ALERT_RING
+ *    4. прошить новый sounds.bin во внешнюю flash (иначе плеер сыграет клип с
+ *       прошлым содержимым образа - номера разъедутся).
+ *  Никаких правок Alert_vector.c не требуется: таблица статусов
+ *  s_desc[] уже ссылается на эти макросы.                                    */
+#define ALERT_SND_NONE                   (0xFFFFu)
+#ifndef ALERT_SND_GAS
+#define ALERT_SND_GAS                    ALERT_SND_NONE  /* «Внимание, загазованность» */
+#endif
+#ifndef ALERT_SND_EVACUATION
+#define ALERT_SND_EVACUATION             ALERT_SND_NONE  /* «Внимание, всем на выход»  */
+#endif
+#ifndef ALERT_SND_ALARM
+#define ALERT_SND_ALARM                  ALERT_SND_NONE  /* сигнал тревоги (период.)   */
+#endif
+#ifndef ALERT_SND_MESSAGE
+#define ALERT_SND_MESSAGE                ALERT_SND_NONE  /* сигнал сообщения           */
+#endif
+#ifndef ALERT_SND_RING
+#define ALERT_SND_RING                   ALERT_SND_NONE  /* сигнал звонка              */
+#endif
+
+/* Период/пауза индикации тревог, мс (как у LedSoundVibroPlay Avis - там
+   единицы 100 мс: 10/5 = 1 с период, 0.5 с пауза).                         */
+#ifndef ALERT_PERIOD_ALARM_MS
+#define ALERT_PERIOD_ALARM_MS            1000u
+#endif
+#ifndef ALERT_PAUSE_ALARM_MS
+#define ALERT_PAUSE_ALARM_MS             500u
+#endif
+#ifndef ALERT_PERIOD_GAS_MS
+#define ALERT_PERIOD_GAS_MS              600u   /* «ОСТОРОЖНО! ГАЗ!» - чаще  */
+#endif
+#ifndef ALERT_PAUSE_GAS_MS
+#define ALERT_PAUSE_GAS_MS               400u
+#endif
+#ifndef ALERT_PERIOD_EVAC_MS
+#define ALERT_PERIOD_EVAC_MS             1000u  /* «ВСЕМ НА ВЫХОД»           */
+#endif
+#ifndef ALERT_PAUSE_EVAC_MS
+#define ALERT_PAUSE_EVAC_MS              300u
+#endif
+#ifndef ALERT_PERIOD_IMMOB_MS
+#define ALERT_PERIOD_IMMOB_MS            500u   /* неподвижность             */
+#endif
+#ifndef ALERT_PAUSE_IMMOB_MS
+#define ALERT_PAUSE_IMMOB_MS             500u
+#endif
+#ifndef ALERT_PERIOD_DEVICE_MS
+#define ALERT_PERIOD_DEVICE_MS           200u   /* нет СИЗ/ГА/браслета       */
+#endif
+#ifndef ALERT_PAUSE_DEVICE_MS
+#define ALERT_PAUSE_DEVICE_MS            300u
+#endif
+#ifndef ALERT_PERIOD_MSG_MS
+#define ALERT_PERIOD_MSG_MS              300u   /* сигнал сообщения          */
+#endif
+#ifndef ALERT_PAUSE_MSG_MS
+#define ALERT_PAUSE_MSG_MS               700u
+#endif
+
+/* ОДНОКРАТНЫЕ пачки индикации (колонка burst таблицы s_desc, Alert_vector.c).
+   Решение автора по ошибкам прибора и батарее: «ошибки не снимаются, но свет,
+   звук и вибро не индицируют - остаются только записи на экране; при повторном
+   срабатывании любой из ошибок всё снова звучит и светит». Поэтому:
+     burst = 0 - индикация НЕПРЕРЫВНАЯ (газ, эвакуация, неподвижность,
+                 «нет СИЗ/ГА/браслета», сообщение): идёт, пока статус активен
+                 и не квитирован зелёной кнопкой;
+     burst = N - ОДНА пачка из N повторов фазы на факте ПОЯВЛЕНИЯ условия,
+                 затем статус молчит и остаётся записью на экране. Новое
+                 срабатывание (новый бит ошибки, новый провал напряжения ниже
+                 порога) снова даёт пачку.                                    */
+#ifndef ALERT_BURST_ERR
+#define ALERT_BURST_ERR                  2u    /* ошибка прибора: 2 пика      */
+#endif
+#ifndef ALERT_BURST_BATLOW
+#define ALERT_BURST_BATLOW               2u    /* низкий заряд                */
+#endif
+#ifndef ALERT_BURST_BATCRIT
+#define ALERT_BURST_BATCRIT              3u    /* критический разряд - чаще   */
+#endif
+#ifndef ALERT_PERIOD_ERR_MS
+#define ALERT_PERIOD_ERR_MS              1000u /* ошибка прибора (Avis 10/5)  */
+#endif
+#ifndef ALERT_PAUSE_ERR_MS
+#define ALERT_PAUSE_ERR_MS               500u
+#endif
+#ifndef ALERT_PERIOD_BATLOW_MS
+#define ALERT_PERIOD_BATLOW_MS           200u  /* низкий заряд (Avis 2/3)     */
+#endif
+#ifndef ALERT_PAUSE_BATLOW_MS
+#define ALERT_PAUSE_BATLOW_MS            300u
+#endif
+#ifndef ALERT_PERIOD_BATCRIT_MS
+#define ALERT_PERIOD_BATCRIT_MS          200u  /* критический разряд          */
+#endif
+#ifndef ALERT_PAUSE_BATCRIT_MS
+#define ALERT_PAUSE_BATCRIT_MS           200u
+#endif
+
+/* Локальная газовая тревога ПО ПОРОГАМ подключённого газоанализатора Avis
+   (автор: «где-то по порогам с Ависа, где-то от сервера»): маска битов
+   Connected_device.StateErr, которые считаются загазованностью. По умолчанию
+   биты 0..4 = Порог 1/2/3, STEL, TWA (enum ST_GA_ERR, shared_types.h). Бит 5
+   «Превышение диапазона» намеренно не входит: это не тревога по газу.      */
+#ifndef ALERT_GAS_THR_MASK
+#define ALERT_GAS_THR_MASK               0x001Fu
+#endif
+
+/* АВТООЧИСТКА статусов с одноразовым источником (колонка hold_s в таблице
+   s_desc): пока условие подтверждается, Alert_Set() обновляет метку времени,
+   поэтому статус живёт; как только подтверждения нет hold_s секунд - гаснет.
+     - газ (ALERT_GAS_HOLD_S): сервер шлёт сообщение, пока не получит MsgAck,
+       затем статус держится 5 мин и снимается. Локальные пороги Avis снимают
+       его СРАЗУ, как только концентрация вернулась в норму (источник
+       отслеживается отдельно, серверную тревогу локальный сброс не гасит);
+     - эвакуация (ALERT_EVAC_HOLD_S): снимает сервер (бит EVACUATION в
+       ControlLora16 обновляет метку каждую секунду), а локальную тревогу
+       режима «мастер» гасим через 10 мин;
+     - сообщение (ALERT_MSG_HOLD_S): сигнал сообщения длится минуту, сам текст
+       остаётся доступен (Alert_MessageText) для экрана сообщения.           */
+#ifndef ALERT_GAS_HOLD_S
+#define ALERT_GAS_HOLD_S                 300u
+#endif
+#ifndef ALERT_EVAC_HOLD_S
+#define ALERT_EVAC_HOLD_S                600u
+#endif
+#ifndef ALERT_MSG_HOLD_S
+#define ALERT_MSG_HOLD_S                 60u
+#endif
+
+/* Длина текста сообщения сервера в RAM (байт, UTF-8 после конверсии
+   CP1251 -> до 2 байт на символ). LORA_MESSAGE_MAX_LEN протокола = 237.    */
+#ifndef ALERT_MSG_UTF8_LEN
+#define ALERT_MSG_UTF8_LEN               96u
+#endif
+
+/* --- БАТАРЕЯ: статусы низкого и критического заряда -----------------------
+ * Решение автора: Alert_vector.c сам считает уровни по напряжению MAX17048
+ * (sensors_status.battery_charge_volt, мВ) и порогам конфига BAT_LIM_1 (низкий)
+ * / BAT_LIM_2 (критический) - машина состояний батареи Avis_Battery_System()
+ * в main_vector.c пока weak-заглушка, и биты StateErr никто не взводил. Alert
+ * заодно ЗЕРКАЛИТ биты CRITICAL_LOW_BATTERY / CRITICAL_BATTERY в
+ * Config_common.StateErr (под Sys_Cfg_Lock/Unlock), чтобы их видели экран
+ * (категория 1 очереди ошибок TFT_indicator.c) и сервер.
+ * Гистерезис: статус снимается, когда напряжение поднялось выше порога на
+ * ALERT_BAT_HYST_MV, иначе на границе порога статус дребезжал бы и каждая
+ * «пилка» звучала новой пачкой. Во время зарядки (ST_COMMON_BIT_BAT_CHARGE)
+ * статусы не взводятся: низкий заряд на зарядке - штатная ситуация.          */
+#ifndef ALERT_BAT_HYST_MV
+#define ALERT_BAT_HYST_MV                50u
+#endif
+
 /* --- BLE: мастерская сторона модуля MK01 (Ble_vector.c) ---------------
  *  (замечание автора п.2): роли НЕ менялись - как и Avis, мы ХОЗЯИН своего
  * BLE-модуля (порт Ble_mk01.c: AT/ADVBLENAMESET/BLEADDR?/ADVPERIODMS/
@@ -378,6 +647,11 @@
  *   DOUBLE - два SHORT с интервалом < VECTOR_MENU_DOUBLE_MS;
  *   SHORT_LONG - SHORT, затем LONG быстрее DOUBLE-окна;
  *   FAKE   - слишком короткое (дребезг).
+ * SOS - ОТДЕЛЬНЫЙ счётчик button_sos (в stm32u5xx_it.c он зеркалит Button1:
+ * те же EXTI-флаги, свой button_count), порог VECTOR_MENU_PRESS_SOS_MS
+ * длиннее обычного LONG: удержание Button1 3 с (Avis Button_Sos с
+ * BUTTON_PRESS_LONG_SOS). Обратный отсчёт до подачи SOS - задел автора
+ * (экран/роллер ROLLER_SOS и LCD_CountdownToSOS уже есть).
  * Авто-возврат на главный экран: любой жест перезапускает TIMER_RTC_MAIN_RESET
  * (секундный таймер прибора), по его expiry Menu_Run() возвращает SCREEN_MAIN.
  * приоритет жестов ПОСТОЯННЫЙ - Button1 > Button2 > Button3 (автор, п.3);
@@ -393,6 +667,9 @@
 #ifndef VECTOR_MENU_PRESS_LONG_MS
 #define VECTOR_MENU_PRESS_LONG_MS   1500u
 #endif
+#ifndef VECTOR_MENU_PRESS_SOS_MS
+#define VECTOR_MENU_PRESS_SOS_MS    3000u  /* удержание Button1 (button_sos) до SOS */
+#endif
 #ifndef VECTOR_MENU_DOUBLE_MS
 #define VECTOR_MENU_DOUBLE_MS       400u
 #endif
@@ -402,6 +679,33 @@
 #ifndef VECTOR_MENU_ITEMS
 #define VECTOR_MENU_ITEMS           4u   /* пунктов в SCREEN_MENU (заглушка: по
                                             числу экранов SquareLine после MAIN) */
+#endif
+
+/* --- ЭКРАН ИЗМЕРЕНИЙ (SCREEN_MEASURE, дизайн ui_ScreenMeasurements) --------
+ * Страницы и раскладки панелей - таблицы meas_pages[] / meas_layout[] в
+ * TFT_indicator.c (LCD_Measure/LCD_MeasureScreen).
+ * VECTOR_MEASURE_PAGES       число страниц экрана: ОДНА страница = режимы двух
+ *                           панелей (PanelMeasure слева, PanelMeasure1 справа);
+ *                           в режимах «координаты / пульс» одна панель
+ *                           растягивается на весь контейнер, вторая гасится
+ *                           (MEAS_NONE). Страницы 5 и 6 - ОДНА страница
+ *                           «Сообщения» с выбором панели (подсветка = куда
+ *                           уведёт LONG Button3: 5 = голосовые, 6 = чат).
+ *                           Макрос задаёт и размер meas_pages[] (совпадение
+ *                           проверяет статический ассерт), и предел скролла в
+ *                           menu_navigate() (case SCREEN_MEASURE).
+ * VECTOR_LCD_MEASURE_AUTOFIT 1 = значение (LabelMeas) печатается шрифтом
+ *                           number85, а если строка шире панели - number36,
+ *                           затем number21 (в ui.h объявлены только эти три:
+ *                           number85/36/21/14/9). Штатное "143" из дизайна -
+ *                           144 px при ширине панели 152 px, поэтому "23.5"
+ *                           (167 px) и "101.3" (215 px) без подбора обрезались
+ *                           бы по границе панели. 0 = всегда number85.        */
+#ifndef VECTOR_MEASURE_PAGES
+#define VECTOR_MEASURE_PAGES        8u
+#endif
+#ifndef VECTOR_LCD_MEASURE_AUTOFIT
+#define VECTOR_LCD_MEASURE_AUTOFIT  1
 #endif
 
 /* --- РАБОЧЕЕ: экран TFT (ST7789P3 172x320, SPI2 + GPDMA1 Channel8) ---------
@@ -449,11 +753,11 @@
 #endif
 
 /* --- РАБОЧЕЕ: датчики на I2C1 (BME280, LIS3DH, MAX17048) -------------------
- * Чтение - sensors_read() в Vector_main.c: конфигурационные измерения (T/H/P,
+ * Чтение - sensors_read() в main_vector.c: конфигурационные измерения (T/H/P,
  * батарея) -> Sns_Cfg_struct.Config_common, живость чипов -> маска
  * sensors_status.Sensors_ok; runtime-данные (оси Accel_x/y/z, статусы падения,
  * копия Orientation/Screen_rotation) и счётчики диагностики шины I2C1 ->
- * sensors_status (Vector_main.h).
+ * sensors_status (main_vector.h).
  * Включение каждой микросхемы - CONFIG_BME / CONFIG_LIS3DH / CONFIG_MAX17048 в
  * config_device.h: при 0 драйвер не компилируется вовсе (тело файла под #if).
  *
@@ -496,7 +800,7 @@
  *     Отсюда "антидребезг 50 мс длится секунды" и "пауза цикла 40 с".
  * 0 = обычное поведение (таймер крутится и под отладчиком).
  * На боевой прошивке ни на что не влияет - ядро там не останавливается.
- * Строка стоит в Vector_Run_Board_Init() (до RTOS, Vector_main.c).                              */
+ * Строка стоит в Vector_Run_Board_Init() (до RTOS, main_vector.c).                              */
 #ifndef VECTOR_DBG_FREEZE_TICK
 #define VECTOR_DBG_FREEZE_TICK    1
 #endif
@@ -563,7 +867,7 @@
 // *         во flash (program под звуком разрешён, erase в окно тишины);
 // *       - раз в 5 с отчёт в терминал (VLOG_M_TASKS): req/q/drop/written/
 // *         defers/errors, ext_dbg_*, контрольное чтение последней записи.
-// * УДАЛЕНИЕ: этот блок, include в Vector_main.h, вызов в Vector_main.c
+// * УДАЛЕНИЕ: этот блок, include в main_vector.h, вызов в main_vector.c
 // * (помечены "[ВРЕМЕННЫЙ ТЕСТ]") и оба файла snd_log_test.*.                 */
 #ifndef VECTOR_SND_LOG_TEST
 #define VECTOR_SND_LOG_TEST       0   /* 1 = тест включён, 0 = выключен.

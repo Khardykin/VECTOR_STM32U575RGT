@@ -27,7 +27,7 @@
  *    запрос -> ответ hex-строкой -> str_ble_data_set_t -> Ble_ApplyConnectedDevice()
  *    -> отметка в ble_stg; публикация в Connected_device (SNS_Dev_Type, включая
  *    per-канальные поля и OR ошибок) - Ble_Control_States_Update (п.66);
- *  - транспорт: ring InputBuffer[TYPE_BLE] (USART3 ISR, Vector_main.c) вместо
+ *  - транспорт: ring InputBuffer[TYPE_BLE] (USART3 ISR, main_vector.c) вместо
  *    прямого UART; время/паузы — GetTick()/Delay() (vector_macros);
  *    пин RESET_BLE Avis -> BLE_RESET (PC12); BLE_UART_Init -> Uart_SetBaudrate;
  *  - публичный Ble_Receive() (вызов из BLE Task, п.65) — ПУСТОЙ: ring
@@ -72,17 +72,14 @@
  * (п.65); мосты Ble_UpdateInputData/Ble_Control_States_Update, приём в
  * промежуточный ble_stg, ERR_BLE под Sys_Cfg_Lock (п.66).
  */
-#include "config_device.h"   /* CONFIG_BLE до #if - см. Ble_vector.h  */
-#include "Ble_vector.h"
+/* Инклуды проекта - В ОДНОМ МЕСТЕ (агрегатор main_vector.h): config_device.h
+   (CONFIG_BLE определён ДО Ble_vector.h - порядок в агрегаторе соблюдён),
+   buffer.h (InputBuffer/check_buffer/receive_buffer), GetTick/Delay, лог,
+   tx_api.h (TX_DISABLE: целые снимки Connected_device/Ble_telemetry, п.65),
+   stdio/string.                                                            */
+#include "main_vector.h"
 
 #if CONFIG_BLE
-
-#include "Vector_main.h"     /* buffer.h: InputBuffer/check_buffer/receive_buffer */
-#include "vector_macros.h"   /* GetTick/Delay */
-#include "vector_log.h"      /* LOG_W/LOG_I + VLOG_M_COM */
-#include "tx_api.h"          /* TX_DISABLE: целые снимки Connected_device/Ble_telemetry (п.65) */
-#include <stdio.h>
-#include <string.h>
 
 /* --- Прототипы внутренних (static) функций --------------------------------
  * Ble_ApplyConnectedDevice: пакет GAS -> отметка в ble_stg (публикует
@@ -145,7 +142,7 @@ static buffer_uart_ble_t buffer_uart_ble = {{0}, 0, 0};
 // State) и current_build_type в ble_in; остальной код модуля внешние
 // структуры НЕ читает. Зовётся из Ble_Run() (BLE-поток) каждый проход ПЕРЕД
 // остальными вызовами модуля. Одиночные чтения выровненных u16/u32 на
-// Cortex-M33 атомарны - блокировка не нужна (правило п.65, Vector_main.h).
+// Cortex-M33 атомарны - блокировка не нужна (правило п.65, main_vector.h).
 typedef struct {
 	uint32_t serial;		/* (SerialHi<<16)|SerialLo - имя модуля (ADVBLENAMESET)   */
 	uint8_t  label;			/* метка сборки: 0 = MIRAX ("VEC"), 1 = BACS (не задана) */
@@ -638,6 +635,26 @@ void Ble_Control_States_Update(void)
 		ble_stg.ppe_dirty = 0u;
 	}
 
+	/* --- Браслет (пульсометр) -----------------------------------------------
+	   Статус «Нет браслета» (Alert_vector; бит ALERT_DEV_EXPECT_BRACELET в
+	   Config_common.Devices_Expected) уже считает свежесть полей
+	   Ble_telemetry.bracelet_online/bracelet_ms, но САМОГО ПРИЁМА браслета
+	   пока нет: в BLE-протоколе v1 это DevType 3 (п.5) - таблица MAC задаётся
+	   конфигуратором (MACSET), состав окружения читается MSDGETALL, реклама
+	   браслета - ble_pkt_bracelet_adv_t (5 байт). Ble_vector.c сейчас разбирает
+	   GAS/SUBDEV(AVIS)/BEACONS/PPE/AGG, а в SUBDEV-пакете поля SubID/DevType
+	   нет, поэтому отличить браслет от газоанализатора нечем.
+	   TODO(автор): 1) MACSET/MSDGETALL -> своя таблица окружения с DevType;
+	                2) ветка приёма DevType 3 -> ble_stg.bracelet_* и далее
+	                   Ble_telemetry.bracelet_online/bracelet_ms/serial/battery
+	                   (под TX_DISABLE, как блоки выше) - статус заработает без
+	                   правок Alert_vector.c;
+	                3) блок AGG для браслета (BlockMask бит 3) и/или пульс в
+	                   кадр LoRa v4.
+	   До появления приёма бит браслета в Devices_Expected лучше не выставлять:
+	   статус будет висеть постоянно (данных нет), а снимается он только
+	   восстановлением связи или удалением устройства из настроек.           */
+
 	/* --- СОСТОЯНИЯ: ошибка обмена -> Config_common.StateErr ----------------
 	   RMW общего поля StateErr из нескольких потоков - под блокировкой
 	   конфига (Sys_Cfg_Lock, п.65/66).                                      */
@@ -1026,7 +1043,7 @@ uint8_t get_state_init_flag_ble(void)
  * В Avis Receiver Task BLE не обслуживает: обмен с модулем синхронный внутри
  * Ble_TransmitReceive (BLE Task), он и есть ЕДИНСТВЕННЫЙ читатель ring
  * InputBuffer[TYPE_BLE]. Пустое сильное определение замещает weak-заглушку
- * Vector_main.c (которая дренировала бы ring и съедала ответы модуля).
+ * main_vector.c (которая дренировала бы ring и съедала ответы модуля).
  */
 void Ble_Receive(void)
 {
@@ -1036,7 +1053,7 @@ void Ble_Receive(void)
 /**
  * @brief  Периодика BLE (порт Ble_Run из Avis_main.c) — BLE Task, каждый
  *         проход (VECTOR_TASKS_BLE_DELAY_MS = 5 мс, п.65); переопределяет
- *         weak-заглушку Vector_main.c.
+ *         weak-заглушку main_vector.c.
  * @param  Нет. @retval Нет.
  * Скелет Avis: ST_COMMON_BIT_TURN_ON_BLE -> INIT-таймер (DeInit(1)+2 с ->
  * Ble_Init(serial)) -> SET-таймер (60 с): Ble_MsdDataGet() (вместо DataSet)
@@ -1083,6 +1100,52 @@ void Ble_Run(void)
 			Ble_DeInit(0);
 		}
 		Ble_Control_States_Update();			/* выходной мост (п.66): данные + ERR_BLE */
+	}
+}
+
+// ============================================================================
+// СОСТАВ КОМПЛЕКТА: маска устройств, которые прибор должен видеть (Alert_vector
+// делает по ней статусы «Нет СИЗ/ГА/браслета»). Хранилище - одно uint16_t,
+// чтение/запись атомарны, поэтому блокировка не нужна.
+// ============================================================================
+static uint16_t ble_expected_mask;
+
+/**
+ * @brief  Маска ожидаемых устройств комплекта (биты ALERT_DEV_EXPECT_*).
+ * @retval маска; 0 = пока ничего не ждём (статусы «нет X» не взводятся).
+ *
+ * По решению автора состав комплекта берётся АВТОМАТИЧЕСКИ из MAC-таблицы
+ * BLE-модуля: конфигуратор задаёт её командой MACSET, прибор читает состав
+ * через MSDGETALL (docs/Mirax-Ble-protocol-v1.md п.5), в записи таблицы есть
+ * DevType: 1 маяк, 2 СИЗ, 3 браслет-пульсометр, 4 AVIS-газоанализатор.
+ * TODO(автор): в разборе ответа MSDGETALL (Ble_MsdDataGet/приём OK-пакета)
+ *   пройтись по записям таблицы и выставить биты:
+ *     DevType 2 -> ALERT_DEV_EXPECT_PPE,
+ *     DevType 3 -> ALERT_DEV_EXPECT_BRACELET,
+ *     DevType 4 -> ALERT_DEV_EXPECT_GAS,
+ *   затем Ble_SetExpectedDevices(mask). Alert_vector.c подхватит маску без
+ *   правок: статус «нет X» взводится, только если бит выставлен И данные не
+ *   свежие, а снимается - когда связь восстановилась или устройство удалено
+ *   из таблицы/настроек (требование: индикация не снимается вручную).
+ * До появления разбора маска пустая - иначе «нет СИЗ/браслета» висело бы
+ * постоянно (приёма браслета нет вовсе, см. комментарий в Ble_telemetry).
+ * КОНТЕКСТ: любой поток.
+ */
+uint16_t Ble_ExpectedDevices(void)
+{
+	return ble_expected_mask;
+}
+
+/**
+ * @brief  Записать маску ожидаемых устройств (парсер MAC-таблицы/конфигуратор).
+ * @param  mask биты ALERT_DEV_EXPECT_* (Alert_vector.h).
+ * КОНТЕКСТ: любой поток.
+ */
+void Ble_SetExpectedDevices(uint16_t mask)
+{
+	if (ble_expected_mask != mask) {
+		ble_expected_mask = mask;
+		LOG_I(VLOG_M_SYS, "ble: expected devices mask = %x", (uint32_t)mask);
 	}
 }
 

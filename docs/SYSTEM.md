@@ -33,7 +33,7 @@ Inc/shared_types.h         общие типы автора: ID таймеров
 Inc/shared_macros.h        агрегатор макросов для перенесённого кода (main.h + статусы + время):
                            маски ошибок, SET/TEST/RESET_STATUS_COMMON_BIT, таймеры START/TEST/
                            RESET/END_TIMER[_RTC]
-Inc/Vector_main.h          агрегатор приложения: CubeMX-периферия, config_device/vector_config,
+Inc/main_vector.h          агрегатор приложения: CubeMX-периферия, config_device/vector_config,
                            модули, API датчиков (sensors_init/read, sensors_status), extern
                            экземпляров прибора (Sns_Cfg_struct и др.), карта внутренней flash
 Audio/Inc, Audio/Src
@@ -49,7 +49,7 @@ Audio/Inc, Audio/Src
                            AUDIO_IMG_BASE_ADDR
   audio_ids.h              индексы звуков SND_* (генерирует tools/pack_sounds.py)
   audio_beep.[ch]          аварийный писк (const PCM 44.1 кГц во внутренней flash)
-Src/Vector_main.c          ПОТОКИ ПРИБОРА: receiver_task (приём/парсинг UART), measure_task
+Src/main_vector.c          ПОТОКИ ПРИБОРА: receiver_task (приём/парсинг UART), measure_task
                            (+ Vector_Options_System), потоки модулей ble/lora/lte_task
                            (создаются только при CONFIG_BLE/CONFIG_LORA/CONFIG_G4),
                            Vector_Run_Measure/Pre_Init, датчики I2C1 (sensors_init/read), SNS_CFG
@@ -63,9 +63,15 @@ Src/Gps.c                  GPS/GNSS: NMEA GGA/GSV по спеке - ОБЩЕЕ �
                            (1 Гц) и Allystar (период 10 с), GLL - резервный источник
                            (если в кадре нет GGA); фикс = качество GGA + спутники >= 4,
                            «нет координат» = ПУСТЫЕ поля, а не нули; все выходы - одна
-                           структура gps_nav (Gps.h): координаты в систему раз в ~10 с,
+                           структура gps_nav (Gps.h): данные в систему/LoRa раз в ~10 с
+                           ЕДИНЫМ ритмом и с фиксом, и без (нули + navigation=0);
                            сигнал signal_db_hz - среднее 4 лучших C/No за кадр, 0 без
-                           фикса; снимок кадра под TX_DISABLE; автоопределение чипа
+                           фикса; нет ВАЛИДНЫХ секунд (окно свежести: LOCOSYS 3.5 с,
+                           Allystar 20 с) или модуль выключен - выходы строго ноль и
+                           (0,0,0) в LoRa тем же ритмом; самолечение: 40 с без валидных
+                           данных -> повторный детект+конфиг без перезагрузки MCU;
+                           снимок кадра под TX_DISABLE; автоопределение чипа
+                           (валидация заголовка $G/$LS, окно 11 с)
 Src/Lora_S7678S.c          LoRa S7678S: AT-драйвер, машина состояний, payload uplink/downlink
 Inc/Lora_S7678S.h            ПРОТОКОЛ v4 (docs/Mirax-Lora-protocol-v4.md): контейнерные
                            блоки трекера (Battery/GPS/Environment/Motion/PPE/BLEBeacons/
@@ -115,7 +121,7 @@ Inc/vector_macros.h        макросы и хелперы проекта: TIME
 Common/Src/vector_log.c    консольный лог: ITM/SWO и/или UART (выключается макросом)
 Inc/vector_log.h           API лога: LOG_D/I/W/E, фильтры уровня/модулей (vector_config.h)
 Inc/vector_tick.h          время ПОТОКОВ (сон, таймауты модулей) - тик ThreadX
-Src/Vector_main.c          ТАКТЫ ПРИБОРА: timer/countdown_time/countdown_time_rtc,
+Src/main_vector.c          ТАКТЫ ПРИБОРА: timer/countdown_time/countdown_time_rtc,
                            Timer_Tick_1ms() (TIM3) и Timer_Tick_1s() (RTC wakeup),
                            а также Vector_Run_Board_Init() (всё, что делается в
                            main() до RTOS: SRAM4, заморозка TIM6, усилитель,
@@ -169,11 +175,13 @@ main()
       ├─ ext_init()         мьютекс шины, sf_dma_init(), сканирование журнала
       ├─ audio_init()       семафор ap_wake, очередь ap_queue, поток "Audio Player",
       │                     load_image()  <-- чтение таблицы образа из внешней flash
-      ├─ vector_tasks_init() потоки "Receiver Task" (приём/парсинг UART) и
-      │                     "Measure Task" (периодика прибора, Vector_main.c);
-      │                     потоки модулей "BLE Task"/"LoRa Task"/"LTE Task" -
-      │                     только при CONFIG_BLE/CONFIG_LORA/CONFIG_G4
-      └─ tx_thread_create(lvgl_thread)     заглушка под будущую графику
+      └─ vector_tasks_init() потоки "Receiver Task" (приём/парсинг UART),
+                            "Measure Task" (периодика прибора) и "LVGL Task"
+                            (дисплей/индикация; перенесён сюда из
+                            tx_application_define - создание потоков
+                            единообразно, main_vector.c); потоки модулей
+                            "BLE Task"/"LoRa Task"/"LTE Task" - только при
+                            CONFIG_BLE/CONFIG_LORA/CONFIG_G4
 ```
 
 Здесь **нельзя** блокироваться на RTOS-объектах и нельзя спать: `sf_read()` сам
@@ -195,10 +203,10 @@ main()
 
 Мёртвый поток `Audio Task` и семафор `audio_done_sem` удалены: звуком владеет
 только `Audio Player`. Потоки прибора создаёт `vector_tasks_init()` (файл
-`Core/VectorLib/Src/Vector_main.c`, выключатель `VECTOR_TASKS_ENABLE`) — структура
+`Core/VectorLib/Src/main_vector.c`, выключатель `VECTOR_TASKS_ENABLE`) — структура
 повторяет `Avis_main.c` с другого прибора: приём и парсинг в одном потоке,
 периодика и обмен модулей в другом. Заглушки модулей объявлены `weak`,
-поэтому ваша реализация в файле модуля заменит их без правки `Vector_main.c`.
+поэтому ваша реализация в файле модуля заменит их без правки `main_vector.c`.
 
 ### 2.3 Прерывания
 
@@ -211,8 +219,8 @@ main()
 | `USART1` (GPS, PB6/PB7) | 1 байт → `Gps_Data_Verification()` (кадр NMEA и таймаут ведёт `Gps.c`) | да, но из ISR только накопление байта |
 | `EXTI11` (`ACCEL_INT`, PC11) | `lis3dh_irq_handler()` — только флаг; фронт переключается `LL_EXTI_*Trig_0_31` | да |
 | `SPI2` + `GPDMA1_Channel8` | выдача кадра на экран → `HAL_SPI_TxCpltCallback` → `LCD_transferCpltCallback()` → `lv_display_flush_ready(disp)` | да |
-| `TIM3_UP` (1 кГц) | `Timer_Tick_1ms()` (`Vector_main.c`): `countdown_time[]`, флаги `timer.flag_1ms/10ms/100ms/1s`, счётчики кнопок, таймауты кадров COM/GPS/LoRa | только счёт и флаги |
-| `RTC WakeUp` (1 Гц) | `Timer_Tick_1s()` (`Vector_main.c`): `countdown_time_rtc[]`, часы `Working_data.working_hours` (+ зеркало в RTC BKP0 каждую секунду, ; `working_hours_offset` — смещение, его ISR не трогает), `flag_start_work`, `timer_end_data_exchange` | только счёт и флаги |
+| `TIM3_UP` (1 кГц) | `Timer_Tick_1ms()` (`main_vector.c`): `countdown_time[]`, флаги `timer.flag_1ms/10ms/100ms/1s`, счётчики кнопок, таймауты кадров COM/GPS/LoRa | только счёт и флаги |
+| `RTC WakeUp` (1 Гц) | `Timer_Tick_1s()` (`main_vector.c`): `countdown_time_rtc[]`, часы `Working_data.working_hours` (+ зеркало в RTC BKP0 каждую секунду, ; `working_hours_offset` — смещение, его ISR не трогает), `flag_start_work`, `timer_end_data_exchange` | только счёт и флаги |
 | `TIM6_UP` | только `HAL_IncTick()` — внутренняя тайм-база HAL (тик ThreadX — SysTick от порта, 100 Гц) | — |
 
 > Порт ThreadX для Cortex-M33 маскирует критические секции через **PRIMASK**
@@ -269,7 +277,7 @@ GPDMA1_Channel11 -> HAL_SAI_TxHalfCplt/TxCpltCallback (vector_macros.c)
 | USART1/UART4 (лог) | `vector_log.c` (`VECTOR_LOG_ENABLE`) | только инициализация/поток, из ISR вызов отбрасывается; UART4 занят только логом |
 | Кольца приёма `InputBuffer[TYPE_*]` | поток `Receiver Task` (исключение — `TYPE_BLE`) | SPSC: производитель — ISR UART (`add_to_buffer`), потребитель — `receiver_task_function()` (напрямую или через `Lora_Receive()`/`Lte_Receive()`); кольцо `TYPE_BLE` читает только `Ble_TransmitReceive` в `BLE Task`; во время AT-обмена LoRa кольцо `TYPE_LORA` читает `Lora_TransmitReceive` (`LoRa Task`) — `Lora_Receive()` в это время не пускают гейты `get_state_init_flag_lora()`/`TimeFlagRX` |
 | Состояние плеера `audio_status` | `audio_player.c` | volatile-структура целиком; пишут поток и ISR SAI-DMA, порядок записи `sound_index`→`output` фиксирован |
-| I2C1 (PB8/PB9): BME280 0x76, LIS3DH 0x19, MAX17048 0x36 | поток `Measure Task` (`Vector_main.c`) | один владелец: чтение только из `sensors_read()`, блокирующий обмен через макросы `I2C_Master_Transmit/Receive` (main.h) |
+| I2C1 (PB8/PB9): BME280 0x76, LIS3DH 0x19, MAX17048 0x36 | поток `Measure Task` (`main_vector.c`) | один владелец: чтение только из `sensors_read()`, блокирующий обмен через макросы `I2C_Master_Transmit/Receive` (main.h) |
 | `LCD_platform.c` | ошибки SPI2/DMA экрана, принудительное освобождение порта, предупреждения о конфигурации куба |
 | Экран как ресурс LVGL | `LVGL Task` (порт дисплея) и `Measure Task` (поворот) | поворот безопасен благодаря флагу порта; приоритеты 15 и 13 |
 
@@ -390,12 +398,12 @@ GPDMA1_Channel11 -> HAL_SAI_TxHalfCplt/TxCpltCallback (vector_macros.c)
 
 | Модуль | События |
 |---|---|
-| `Vector_main.c` (`Vector_Run_Board_Init`) | результат `sf_probe()` (JEDEC ID) — ещё до RTOS |
+| `main_vector.c` (`Vector_Run_Board_Init`) | результат `sf_probe()` (JEDEC ID) — ещё до RTOS |
 | `spiflash.c` | чтение ≥ 1 КБ (адрес, объём, миллисекунды) — только при `VECTOR_SPI_LOG_READS 1`, иначе уровень DEBUG; каждая запись и стирание сектора, откат с DMA на опрос |
 | `extstore.c` | ретраи чтения (`ext_read: recovered after N retry`), конфиг/журнал (DEBUG) |
 | `audio_player.c` | старт, состояние образа, команды, запуск и ошибки звука, «звук доигран», watchdog |
-| `Vector_main.c` | старт потоков прибора (`tasks init`, `receiver task`, `measure task`, `pre init`) |
-| `Vector_main.c` (датчики) | инициализация I2C1-модулей (кто ответил), смена ориентации/поворота экрана |
+| `main_vector.c` | старт потоков прибора (`tasks init`, `receiver task`, `measure task`, `pre init`) |
+| `main_vector.c` (датчики) | инициализация I2C1-модулей (кто ответил), смена ориентации/поворота экрана |
 | `LCD_platform.c` | ошибки SPI2/DMA экрана, принудительное освобождение порта, предупреждения о конфигурации куба |
 
 Правила модуля (важно при доработке):
@@ -419,8 +427,8 @@ GPDMA1_Channel11 -> HAL_SAI_TxHalfCplt/TxCpltCallback (vector_macros.c)
 |---|---|---|---|
 | **SysTick** (приоритет 4) | **100 Гц = 10 мс** | `Core/Src/tx_initialize_low_level.S` (порт ThreadX, `SYSTEM_CLOCK = 160000000`) | **всё время приложения**: тик ядра ThreadX, `VTICK_*`, метки лога |
 | **TIM6** (`TIM6_IRQn`, приоритет 10) | 1 кГц | куб (`NVIC.TimeBase = TIM6_IRQn`, `TICK_INT_PRIORITY`), `stm32u5xx_hal_timebase_tim.c` | **только внутренняя тайм-база HAL**: `HAL_GetTick()` для таймаутов внутри драйверов HAL (`HAL_SPI_Transmit(..., 250)` и т.п.) |
-| **TIM3** (`TIM3_IRQn`, приоритет 2) | **1 кГц = 1 мс** | куб (`tim.c`) | **таймеры прибора**: `countdown_time[]` (мс), флаги `timer.flag_1ms/10ms/100ms/1s`, счётчики кнопок, таймауты кадров COM/GPS/LoRa. Обслуживает `Timer_Tick_1ms()` в `Vector_main.c` |
-| **RTC WakeUp** (`RTC_IRQn`, приоритет 0) | **1 Гц = 1 с** | куб (`.ioc`: `RTC → Wakeup Interrupt` + NVIC `RTC global interrupt`); сгенерированный `rtc.c` | **секундные таймеры прибора**: `countdown_time_rtc[]`, часы `working_hours` (время, единица = 1 с), `timer.flag_start_work`. Обслуживает `Timer_Tick_1s()` в `Vector_main.c` |
+| **TIM3** (`TIM3_IRQn`, приоритет 2) | **1 кГц = 1 мс** | куб (`tim.c`) | **таймеры прибора**: `countdown_time[]` (мс), флаги `timer.flag_1ms/10ms/100ms/1s`, счётчики кнопок, таймауты кадров COM/GPS/LoRa. Обслуживает `Timer_Tick_1ms()` в `main_vector.c` |
+| **RTC WakeUp** (`RTC_IRQn`, приоритет 0) | **1 Гц = 1 с** | куб (`.ioc`: `RTC → Wakeup Interrupt` + NVIC `RTC global interrupt`); сгенерированный `rtc.c` | **секундные таймеры прибора**: `countdown_time_rtc[]`, часы `working_hours` (время, единица = 1 с), `timer.flag_start_work`. Обслуживает `Timer_Tick_1s()` в `main_vector.c` |
 
 ### 7.1 Таймеры прибора (как в Avis)
 
@@ -440,7 +448,7 @@ if (timer.flag_1s) { timer.flag_1s = 0; Vector_Run_Measure(); }
 ID таймеров — `enum` в `shared_types.h` (`TIMER_*` для мс, `TIMER_RTC_*` для
 секунд), длительности — `TIME_RTC_*` там же. Экземпляры `timer`,
 `countdown_time`, `countdown_time_rtc` объявлены `volatile` (пишет
-прерывание, читают потоки) и живут в `Vector_main.c`.
+прерывание, читают потоки) и живут в `main_vector.c`.
 
 Что где использовать: **сон потока и таймауты модулей** — `VTICK_*` (тик
 ThreadX); **логика прибора** — `timer.flag_*` и `START_TIMER*`; **то, что
@@ -680,6 +688,127 @@ interrupt` (приоритет 0) — `HAL_RTCEx_SetWakeUpTimer_IT` и NVIC ге
 Всё остальное (пины, тактирование, DMA, NVIC, режимы UART/SPI/SAI) — из куба.
 
 ---
+
+## 10. Оповещения: `Notify_vector` (фазы свет/звук/вибро)
+
+**Файлы:** `Core/VectorLib/Inc/Notify_vector.h`, `Core/VectorLib/Src/Notify_vector.c`.
+
+**Зачем.** В Avis включение прибора мигало вибро/светом/звуком через
+блокирующие `Delay()` — в RTOS так нельзя (поток встанет). `Notify_vector` —
+неблокирующий секвенсор: сценарий оповещения описывается **константной
+таблицей фаз** (const, во flash), а движок по дедлайнам `VTICK` сам
+включает/выключает каналы. Порядок фаз в таблице = порядок оповещения
+(«свет → звук → вибро» или любой другой).
+
+**Модель.**
+
+```
+notify_seq_t = { таблица фаз, число фаз, prio, loop }
+notify_phase_t = { канал, t_on_ms, t_off_ms, repeats, sound_idx }
+```
+
+* Каналы: `NOTIFY_CH_LED1/LED2` (ALARM_LED_1/2, PA11/PA12),
+  `NOTIFY_CH_VIBRO` (хуки `Vibro_On/Off` в `vector_macros` — weak-заглушки,
+  пока мотор не разведён; фазы вибро молча пропускаются),
+  `NOTIFY_CH_BEEP` (`audio_beep()` — писк 240 мс из конст-массива во
+  **внутренней** flash, не зависит от внешней SPI-flash),
+  `NOTIFY_CH_SOUND` (`audio_play_now(SND_*)` — клип образа внешней flash;
+  им же играются голосовые сообщения — «без фаз» = таблица из одной фазы).
+* `t_on_ms = NOTIFY_WAIT_END (0xFFFF)` для BEEP/SOUND — «ждать конец
+  воспроизведения» (`audio_is_busy()`), с защитной выдержкой 80 мс на старт
+  очереди плеера; `t_off_ms` — пауза; `repeats` — повторы фазы; `loop` —
+  повторять весь сценарий (тревога до подтверждения).
+* Приоритеты: `PRIO_SERVICE < PRIO_UI < PRIO_ALARM`. Старт сценария с prio ≥
+  текущего вытесняет его (активный канал гасится — светодиод не залипнет),
+  с меньшим prio — отклоняется (запись в лог, маска `VLOG_M_SYS`).
+
+**Потоки.** `Notify_Start()/Notify_Stop()` — **из любого потока**: пишут
+только volatile-запрос, движок разбирает его в ближайший тик (точность
+~10 мс). `Notify_Tick()` — **только поток LVGL Task**: вызывается из цикла
+`lvgl_thread_entry` (app_azure_rtos.c) каждые ~10 мс, вне гейта `flag_100ms`
+и вне `CONFIG_DISPLAY` — работает и при выключенном приборе (сценарий
+включения стартует именно в OFF). `Notify_Init()` — `Menu_Init()` (Measure
+Task, до первого тика).
+
+**Готовые сценарии.** `NotifySeq_PowerOn` — включение прибора
+(`Button_Run_Start` в `Menu_vector.c`): 3 писка `audio_beep()` (клип 240 мс,
+пауза 300 мс, ритм ~540 мс). Пример будущей тревоги «свет → звук → вибро» —
+в комментариях `Notify_vector.c` (таблица из 3 фаз, `PRIO_ALARM`, `loop=1`).
+
+**Память:** статика ~40 байт; таблицы сценариев — const во flash.
+
+## 11. Инклуды в одном месте и экранный цикл (v13)
+
+**Агрегатор инклудов (решение автора).** Все заголовки проекта собраны В ОДНОМ
+МЕСТЕ — `Core/VectorLib/Inc/main_vector.h` (блоки 1..9: CubeMX/HAL +
+`stm32u5xx_it.h` → конфигурация → стандарт (включая `<time.h>` — без него
+`time_t tmp_current` в `Menu_vector.h` не объявлялся) → ядро
+(`shared_*`/`vector_*`/`tx_api.h`) → модули под `CONFIG_*` → память/журнал →
+звук → потоки → экран (`TFT.h`/`LCD_platform.h`/`TFT_indicator.h` при
+`CONFIG_TYPE_LCD_TFT != 0`)). Любой `.c` проекта включает ТОЛЬКО
+`main_vector.h` (+ vendor-заголовок драйвера, если он нужен одному модулю:
+`BME280/bme280.h`). Новый заголовок добавлять в агрегатор, не в `.c`. Плата за
+удобство: `TFT.h` при `VECTOR_LCD_USE_LVGL=1` тянет `lvgl.h`/`ui.h` в каждый
+`.c` — время сборки растёт; если станет критично, блок 9 можно вынести в
+отдельный «экранный» агрегатор (например, включать его только из
+`Menu_vector.c`, `TFT*.c`, `main_vector.c`, `app_azure_rtos.c`).
+
+**Экранный цикл (аналог Avis `DisplayIndication`).** `Menu_Draw()`
+(`Menu_vector.c`, НЕ weak) вызывается из потока LVGL Task: каждые 100 мс из
+`Menu_Run()` и сразу при переходе из `Menu_GoTo()`. Шаги: `tmp_current`
+(часы = `working_hours + offset`) → `LCD_Fill_Template()` (поворот по
+LIS3DH, язык `lv_i18n`, смена экрана по таблице `scr_map`) → фаза мигания
+`state_flashing_system` (инверсия раз в 1 с по `TIMER_RTC_DISP_FLASHING_CHARGE`)
+→ `LCD_Battery(sensors_status.battery_charge_percent, фаза)` → покранный
+switch (`SCREEN_MENU` → `LCD_Menu(state_menu)`, `SCREEN_INFO_DEVICE` →
+`LCD_SubMenuInfo(&Sns_Cfg_struct, state_submenu)`, `SCREEN_SETTING` →
+`LCD_SubMenuSetting`) → `ui_apply_visibility()`. Все вызовы LVGL — из одного
+потока (LVGL Task), `lv_timer_handler()` крутится там же.
+
+**`state_screen`** (экземпляр в `main_vector.c`, extern в `shared_types.h`,
+макросы `IS_STATE_SCREEN()`/`TO_GO_STATE_SCREEN()` в `shared_macros.h`) —
+зеркало `menu_status.screen` для слоя индикации: пишет `Menu_Init`/`Menu_GoTo`,
+читает `LCD_Fill_Template` (выбор экрана) и `Menu_Draw` (switch отрисовки).
+
+**Инициализация UI.** `Button_Run_Start()` (долгое нажатие Button1 в
+состоянии OFF, поток LVGL Task): при `LCD_Get_flag_init() == 0` — `LCD_Init()`
+(панель) и `ui_lv_init()` (lv_init + дисплей + `ui_init()` +
+`ui_ScreenHeadMain_screen_init()`, панели `PanelHead`/`PanelHeadEnter` и
+`ImageMirax` переносятся в `lv_layer_top()` — «шапка» с батареей/иконками
+видна на любом экране). Повторно `ui_lv_init()` не вызывается (флаг
+`TFT_Initialized`); поток LVGL Task до этого гоняет только `Notify_Tick()`.
+
+**`LCD_Battery`** (`TFT_indicator.c`): % → `ui_BarBattery`, текст →
+`ui_LabelPercent`. Зарядка = `ST_COMMON_BIT_BAT_CHARGE` (ставит машина батареи
+`Avis_Battery_System`, пока weak-пустая): сегментная анимация +10 % на каждую
+инверсию фазы; после выдергивания провода анимация держится ещё
+`LCD_BATTERY_CHARGE_HOLD_MS` = 2500 мс (время — тик RTOS `VTICK_MS()`,
+FreeRTOS-`xTaskGetTickCount` из Avis-порта заменён). Не заряжается и
+`% <= BAT_LIM_PERCENT(BAT_LIM_1)` (≈22 % при 3300..4200 мВ, лимите 3500) —
+бар пустой.
+
+**`LCD_SubMenuInfo`**: строки Дата/Время (из `tmp_current`), Зав. номер
+(`SN_Label_Prefix` + `SerialHi:SerialLo`), Версия HW, Имя FW (`Device_Label`),
+Версия FW (`FIRMWARE_VERSION`), системные ошибки (`StateErr & ERROR_MASK_ST_2`
+списком F-битов) и T/P/H из `sensors_status` с переводом единиц: T = °C×100 →
+°C, H = %×1024 → %, P = гПа×10 → мм рт. ст. (×0.0750062). Страницы по
+`LINES_PER_PAGE` = 5, число страниц — `info_total_pages` (его же читает меню:
+листание `state_submenu` в `SCREEN_INFO_DEVICE`). Видимость/геометрия: в
+дизайне SquareLine панели и правые лейблы созданы скрытыми — код показывает
+`Panel0` (заголовок, `LCD_SubMenu_Single`) и `Panel1`, гасит `Panel2/3`,
+высота `Panel1` = строк × `INFO_LINE_HEIGHT` (25 px), `LabelLeft1` —
+TOP_LEFT, `LabelRight1` — TOP_RIGHT (две колонки; в TODO автора «align left
+top» — если нужно именно оба влево, поменять один вызов).
+
+**Навигация меню (дополнение v13).** `SCREEN_MENU`: Button1 SHORT — вход в
+пункт (0 «Информация» → `SCREEN_INFO_DEVICE`, 1 «Настройки» →
+`SCREEN_SETTING`, 2 «Контроль оборудования» → `SCREEN_CONNECT_DEVICE`,
+3 «Журнал событий» — экран не создан, остаёмся в меню); Button2/3 SHORT —
+скролл 4 пунктов (`VECTOR_MENU_ITEMS`); Button2 LONG — назад на
+`SCREEN_MEASURE` (паттерн автора). `SCREEN_INFO_DEVICE`/`SCREEN_SETTING`:
+Button2/3 SHORT — страницы/строки, Button2 LONG — назад в меню. В
+`LCD_Menu`/`LCD_SubMenuSetting` панели строк показываются (дизайн создаёт их
+скрытыми), правые лейблы-плейсхолдеры гасятся.
 
 ## Проверено и трогать не нужно
 

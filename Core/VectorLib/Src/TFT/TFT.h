@@ -31,10 +31,10 @@
    172x320: 34, реже 0 или 68 - зависит от ревизии панели).
    Модель 1 - 320x240 (ILI9341, ландшафт), смещений нет.                     */
 #if (CONFIG_MODEL_LCD == 0)
-	#define TFT_WIDTH       (172)
-	#define TFT_HEIGHT      (320)
-	#define TFT_COL_OFFSET  (34)
-	#define TFT_ROW_OFFSET  (0)
+	#define TFT_WIDTH       (320)
+	#define TFT_HEIGHT      (172)
+	#define TFT_COL_OFFSET  (0)
+	#define TFT_ROW_OFFSET  (34)
 #elif (CONFIG_MODEL_LCD == 1)
 	#define TFT_WIDTH       (320)
 	#define TFT_HEIGHT      (240)
@@ -92,7 +92,14 @@
 #define LCD_Init() 			TFT_Init()
 #define LCD_DeInit()		TFT_DeInit()
 #define LCD_Get_flag_init() (TFT_Initialized)
-#define LCD_UpdateScreen()	(1)//TFT_UpdateScreen()
+/* Обновление экрана. В Avis здесь был TFT_UpdateScreen() - выгрузка кадрового
+   буфера в панель. В этом проекте экран redraw'ит LVGL: lv_timer_handler()
+   (поток LVGL Task, main_vector.c) сам вызывает my_flush_cb ->
+   TFT_FlushBuffer, отдельного «апдейта» после отрисовки не нужно. Макрос
+   оставлен пустышкой, чтобы вызовы из Avis (Menu_Draw) не править.
+   ((void)0), а не (1): на «выражение без эффекта» GCC c -Wall ругался
+   -Wunused-value.                                                        */
+#define LCD_UpdateScreen()	((void)0)//TFT_UpdateScreen() - не нужен: redraw делает lv_timer_handler()
 #define LCD_SetAllRam(x)	TFT_Fill_All(x)
 
 void TFT_Init(void);

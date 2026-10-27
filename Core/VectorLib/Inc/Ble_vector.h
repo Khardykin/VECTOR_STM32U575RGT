@@ -33,13 +33,13 @@
  *
  * Обмен СО СВОИМ модулем - синхронный (Ble_TransmitReceive: 4 попытки,
  * контроль OK/ERROR, как в Avis). Байты USART3 складывает ISR в ring
- * InputBuffer[TYPE_BLE] (Vector_main.c); читает ring ТОЛЬКО Ble_TransmitReceive
+ * InputBuffer[TYPE_BLE] (main_vector.c); читает ring ТОЛЬКО Ble_TransmitReceive
  * - публичный Ble_Receive() (вызов из BLE Task, п.65) оставлен пустым, чтобы
  * не выедать ответы модуля (в Avis Receiver Task BLE тоже не обслуживает).
  *
  * Управление: CONFIG_BLE (config_device.h), USART_BLE (huart3, PC4/PC5,
  * 115200), пин BLE_RESET (PC12). Запуск из BLE Task (п.65) - Ble_Run()
- * (переопределяет weak-заглушку Vector_main.c), скелет - Avis Ble_Run():
+ * (переопределяет weak-заглушку main_vector.c), скелет - Avis Ble_Run():
  * INIT-таймер -> Ble_Init(serial); SET-таймер -> Ble_MsdDataGet() (опрос);
  * SLEEP-таймер -> Ble_MsdDataSleep(); ошибка 3 серий подряд ->
  * ST_COMMON_BIT_ERR_BLE (общая ошибка BLE).
@@ -291,7 +291,7 @@ extern void BLE_InitName(uint32_t serial);
 // Публичная заглушка для BLE Task (ring TYPE_BLE читает только
 // Ble_TransmitReceive - см. комментарий файла).
 extern void Ble_Receive(void);
-// Периодика из BLE Task (переопределяет weak из Vector_main.c).
+// Периодика из BLE Task (переопределяет weak из main_vector.c).
 extern void Ble_Run(void);
 
 // --- Мосты с основными структурами (п.66, симметрично LoRa п.63/65) ---------
@@ -304,6 +304,19 @@ extern void Ble_UpdateInputData(void);
 // и ERR_BLE -> Config_common.StateErr (RMW под Sys_Cfg_Lock). Вызывается
 // из Ble_Run() каждый проход, ПОСЛЕ остального кода.
 extern void Ble_Control_States_Update(void);
+
+// --- Состав комплекта для статусов «Нет СИЗ/ГА/браслета» (Alert_vector) -----
+// Маска битов ALERT_DEV_EXPECT_* (Alert_vector.h): какие устройства прибор
+// ДОЛЖЕН видеть. Решение автора - брать состав АВТОМАТИЧЕСКИ из MAC-таблицы
+// BLE-модуля (docs/Mirax-Ble-protocol-v1.md п.5): таблицу задаёт конфигуратор
+// командой MACSET, читается она MSDGETALL, в записи есть DevType (1 маяк,
+// 2 СИЗ, 3 браслет-пульсометр, 4 AVIS-газоанализатор).
+// Разбора MAC-таблицы в модуле пока нет (см. TODO в Ble_ExpectedDevices),
+// поэтому маска пустая и статусы «нет X» не взводятся. Alert_vector.c
+// объединяет её по ИЛИ с Config_common.Devices_Expected (ручная маска).
+// КОНТЕКСТ: любой поток (только чтение/запись одного uint16_t).
+extern uint16_t Ble_ExpectedDevices(void);
+extern void Ble_SetExpectedDevices(uint16_t mask);
 
 #endif /* CONFIG_BLE */
 

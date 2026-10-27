@@ -4,22 +4,22 @@
   * @brief   BME280 (I2C1, 0x76): температура/влажность/давление (CONFIG_BME)
   *
   *          Обёртка над вендорным Src/BME280/bme280.c (Bosch). API:
-  *          bme280_init_com(), bme280_measure(SNS_CFG*) - 0 = данные обновлены
+  *          bme280_init_com(), bme280_measure(sensors_status_t*) - 0 = данные обновлены
   *          (Temperature/Humidity/Pressure в sensors_status), 1 = не готово,
   *          <0 = ошибка; Calib_bme280_Temp() - калибровка температуры (при
   *          VECTOR_BME_CALIBRATION 0 выключена). Владелец шины - Measure Task:
   *          init из sensors_init(), измерение раз в секунду из sensors_read()
-  *          (Vector_main.c); серия ошибок -> Vector_Search_Temp_Start()
+  *          (main_vector.c); серия ошибок -> Vector_Search_Temp_Start()
   *          (weak-заглушка). Живость чипа - бит SENSORS_OK_BME.
   ******************************************************************************
   */
-#include "Vector_main.h"
-#include "bme280_com.h"
+/* Инклуды проекта - В ОДНОМ МЕСТЕ (агрегатор main_vector.h): bme280_com.h
+   (при CONFIG_BME), string (memcpy). Vendor-заголовок драйвера Bosch остаётся
+   локальным - он нужен только этому модулю.                                 */
+#include "main_vector.h"
 #include "BME280/bme280.h"
 
 #if (CONFIG_BME)
-
-#include <string.h>   /* memcpy */
 
 
 static BME280_INTF_RET_TYPE bme280_i2c_read(uint8_t reg_addr, uint8_t *data, uint32_t len, void *intf_ptr);
@@ -133,11 +133,9 @@ static void bme280_interface_selection(struct bme280_dev *dev)
 }
 
 
-int8_t bme280_measure(SNS_CFG *pSnsCfg) /* pSnsCfg не используется - данные в sensors_status */	/* 0 = данные обновлены, 1 = не готово, <0 = ошибка */
+int8_t bme280_measure(void) /* pSnsCfg не используется - данные в sensors_status */	/* 0 = данные обновлены, 1 = не готово, <0 = ошибка */
 {
 	uint8_t status_reg = 0;
-
-	(void)pSnsCfg;   /* измеренные данные пишутся в sensors_status */
 
 	rslt = bme280_get_regs(BME280_REG_STATUS, &status_reg, 1, &dev);
 	if(rslt != BME280_OK){

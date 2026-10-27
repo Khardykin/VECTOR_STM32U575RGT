@@ -16,12 +16,7 @@
 // и как индекс массивов [2] (SN_Label_Prefix / Device_Label).
 #define MIRAX 0
 #define BACS 1
-#define MIRAX_BACS_BUILD	current_build_type		// 0-Mirax, 1- Bacs
-// Последняя страница внутренней flash (8 КБ): хранит бренд прибора (полуслово
-// MIRAX/BACS), читает Init_Build_Type() (Config_save_read.c) при старте -
-// аналог Avis. Страница зарезервирована линкером: LENGTH = 1016K в
-// STM32U575RGTX_FLASH.ld (после перегенерации CubeMX правку LENGTH повторить).
-#define FLASH_ADDRESS_BUILD_TYPE	0x080FE000
+#define MIRAX_BACS_BUILD	Sns_Cfg_struct.Config_common.Build_type		// 0-Mirax, 1- Bacs
 
 //Конфигурация
 #define Dev1     		(6) //
@@ -46,6 +41,7 @@
 #define CONFIG_BLE						0				// Конфигурация включающая BLE
 #define CONFIG_LORA						0				// Конфигурация включающая LORA (0 - временно: Lora_S7678S.c не перенесён с модели Avis на shared_types.h VECTOR, 26 ошибок сборки; см. PLAN.md п.53)
 #define CONFIG_G4						0				// Конфигурация включающая G4
+#define CONFIG_NBIOT					0				// Конфигурация включающая NbIOt
 #define CONFIG_GPS						1				// Конфигурация включающая GPS
 #define CONFIG_SLEEP                    1               // Включение конфигурации со сном
 #define CONFIG_SAVE_PARAM_LOG           1               // Включение конфигурации с использованием микросхемы памяти

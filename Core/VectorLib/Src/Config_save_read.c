@@ -13,15 +13,12 @@
  * (бренд прибора, последняя страница внутренней flash - как в Avis;
  * закрывает висячую ссылку TFT_indicator.c и нужна имени BLE-модуля).
  */
-#include "Vector_main.h"          /* HAL, SNS_CFG, макросы статусов/таймеров, лог */
-#include "tx_api.h"               /* TX_DISABLE/TX_RESTORE: критические секции очереди */
-#include "extstore.h"             /* cfg_save/cfg_load + ext_read/ext_write/ext_erase_sector */
-#include "sfmap.h"                /* SF_CONFIG_BASE / SF_CONFIG_DEFAULT - области */
-#include "spiflash.h"             /* SF_SECTOR_SIZE / SF_TOTAL_SIZE: геометрия кольца журнала */
-#include "vector_log.h"           /* LOG_E/LOG_I */
-#include "Config_save_read.h"
-#include <string.h>
-#include <stddef.h>   /* offsetof: ключ времени в слоте журнала */
+/* Инклуды проекта - В ОДНОМ МЕСТЕ (агрегатор main_vector.h): HAL/SNS_CFG/
+   макросы статусов и таймеров, tx_api.h (TX_DISABLE/TX_RESTORE очереди),
+   extstore.h (cfg_save/cfg_load), sfmap.h (SF_CONFIG_BASE/DEFAULT),
+   spiflash.h (геометрия кольца журнала), vector_log.h, Config_save_read.h,
+   string, stddef (offsetof: ключ времени в слоте журнала).                  */
+#include "main_vector.h"
 
 #define CALC_CRC_CONFIG(CFG, _CRC_)						\
         {									\
@@ -104,8 +101,8 @@ static uint16_t crc16_ptr(const log_ptr_rec_t *r)
 // КОНТЕКСТ: Measure Task (Vector_Run_Pre_Init, первым делом). Возврат: нет.
 void Init_Build_Type(void)
 {
-	uint16_t v = *(volatile uint16_t *)FLASH_ADDRESS_BUILD_TYPE;
-	current_build_type = ((v == (uint16_t)MIRAX) || (v == (uint16_t)BACS))
+	uint16_t v = Sns_Cfg_struct.Config_common.Build_type;
+	Sns_Cfg_struct.Config_common.Build_type = ((v == (uint16_t)MIRAX) || (v == (uint16_t)BACS))
 						 ? v : (uint16_t)MIRAX;
 }
 
@@ -232,13 +229,18 @@ int log_ptr_save(const SNS_CFG *pSnsCfg)
 }
 
 //===========================================================================================================================
-// Банк и страница
-static uint32_t GetBank(uint32_t addr)
+// Банк и страница ВНУТРЕННЕЙ flash. Сейчас не вызываются: конфигурация и
+// журнал переехали во внешнюю SPI-flash (extstore/sfmap.h), а бренд прибора
+// только читается (Init_Build_Type). Помощники оставлены под будущую запись во
+// внутреннюю flash (Internal_Flash_Write - карта в main_vector.h, страница
+// FLASH_ADDRESS_BUILD_TYPE), поэтому __attribute__((unused)): иначе -Wall даёт
+// -Wunused-function. Из сборки не вырезаются.
+static __attribute__((unused)) uint32_t GetBank(uint32_t addr)
 {
 	return (addr < 0x08080000u) ? FLASH_BANK_1 : FLASH_BANK_2;
 }
 
-static uint32_t GetPage(uint32_t addr)
+static __attribute__((unused)) uint32_t GetPage(uint32_t addr)
 {
 	uint32_t base = (addr < 0x08080000u) ? 0x08000000u : 0x08080000u;
 	return (addr - base) / FLASH_PAGE_SIZE;
@@ -365,7 +367,7 @@ static int log_time_at(uint32_t ptr, uint32_t *t)
 // ПОСТРОЕНИЕ ЗАПИСЕЙ (§4): снимок данных НА МОМЕНТ ВЫЗОВА (log_post) -
 // задержка переноса во flash время записи не искажает. Источники: SNS_CFG,
 // sensors_status, GPS (gps_nav.lat_scaled/lon_scaled, ×1e7 - Gps.h включён
-// через Vector_main.h под CONFIG_GPS; отдельных extern больше нет). Чего пока
+// через main_vector.h под CONFIG_GPS; отдельных extern больше нет). Чего пока
 // нет (каналы AVIS, СИЗ по BLE, aqi, удар/неактивность в motion) - нули
 // (§9: «SNAPSHOT при отсутствии AVIS: active_sensors=0, conc[]=0, chan_thr_bits=0»).
 
@@ -826,6 +828,15 @@ void DefaultConfig(SNS_CFG *pSnsCfg)
 	pSnsCfg->Config_archive.Archiveinterval                               = 0x0A00;
 	// Working_data (часы/смещение) НЕ трогаем: часы - рантайм (RTC BKP0),
 	// дефолтный конфиг их обнулять не должен.
+	//----------------------------------------------------------------------------
+	// Статусы/тревоги (Alert_vector.c): неподвижность и ожидаемые устройства
+	// комплекта. Поля заняли место Reserve[] - размер SNS_CFG прежний.
+	pSnsCfg->Config_common.Immobility_Enable      = ALERT_IMMOB_ENABLE_DEF;
+	pSnsCfg->Config_common.Immobility_Window_s    = ALERT_IMMOB_WINDOW_S_DEF;
+	pSnsCfg->Config_common.Immobility_PreAlarm_s  = ALERT_IMMOB_PREALARM_S_DEF;
+	pSnsCfg->Config_common.Immobility_Ths_mg      = ALERT_MOTION_THS_MG_DEF;
+	pSnsCfg->Config_common.Devices_Expected       = ALERT_DEVICES_EXPECTED_DEF;
+	pSnsCfg->Config_common.Alert_Flags            = ALERT_CFG_IMMOB_SOUND;
 	//----------------------------------------------------------------------------
 	// Настройка Lora
 #if CONFIG_LORA
