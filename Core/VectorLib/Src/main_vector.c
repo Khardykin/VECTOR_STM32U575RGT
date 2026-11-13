@@ -20,12 +20,12 @@
   *            lora_task_function()       ПОТОК "LoRa Task" (CONFIG_LORA): Lora_Run
   *            lte_task_function()        ПОТОК "LTE Task" (CONFIG_G4): Lte_Run
   *            Vector_Run_Pre_Init()      однократно при старте (аналог
-  *                                       Avis_Run_Pre_Init)
+  *                                       Vector_Run_Pre_Init)
   *            Vector_Run_Measure()       измерения прибора + Gps_Run (аналог
   *                                       Avis_Run_Measure); BLE/LoRa/LTE Run -
   *                                       в своих потоках модулей
   *            Vector_RunFlashMemory()    журнал/конфиг во внешней flash
-  *            Vector_Options_System()    сервис (аналог Avis_Options_System),
+  *            Vector_Options_System()    сервис (аналог Vector_Options_System),
   *                                       поток Measure Task
   *            command_message(), Ble_Receive(), Lte_Receive(),
   *            Uart_Channel_Receive(), Ble_Run(), Lora_Run(), Lte_Run(),
@@ -57,6 +57,20 @@
    (stdlib), sf_probe/SF_CONFIG_BASE (spiflash/sfmap), TFT_Rotation (TFT.h),
    button1..3 (stm32u5xx_it.h), TX_DISABLE (tx_api) - всё из агрегатора.   */
 #include "main_vector.h"
+#include "Command_vector.h"
+
+/* Глобальные переменные состояния */
+uint16_t FlashErase = 0;   /* 1 = стереть, 2 = стереть + перезаписать */
+
+
+sys_state_t sys_state = {
+  .power         = DEVICE_TURNED_OFF_PRE_INIT,
+  .process       = SYS_PROC_IDLE,
+  .soft_reset    = 0,
+  .data_exchange = 0,
+  .block_sound   = 0,
+  .fw_pending    = 0
+};
 
 /* ============================================================================
  *                                 МАКРОСЫ
@@ -73,7 +87,7 @@
  * такты в начале, данные прибора и потоки в середине, датчики в конце).
  * Порядок блоков: такты/таймеры -> данные прибора -> потоки (дескрипторы,
  * стеки, мьютекс конфига, состояние) -> датчики -> объявления функций.
- * Внешние объявления: shared_types.h (Sns_Cfg_struct, device_turn, ...),
+ * Внешние объявления: shared_types.h (Sns_Cfg_struct, sys_state.power, ...),
  * vector_tasks.h (tasks_status), main_vector.h (sensors_status).
  * ============================================================================ */
 
@@ -108,7 +122,7 @@ static uint32_t alert_tick_ms = 0;
  *                       bme280_measure(), отсюда читают модули обмена.
  *   tempsensor_calib    калибровка температуры BME280 (VECTOR_BME_CALIBRATION 0
  *                       -> пока не используется).
- *   device_turn         прибор включён/выключен (DEVICE_TURNED).
+ *   sys_state.power         прибор включён/выключен (DEVICE_TURNED).
  *
  * ВАЖНО: до Vector_Run_Pre_Init() Sns_Cfg_struct zero-init (статусы сброшены).
  * Pre_Init грузит конфиг из внешней flash (read_param, CRC) либо пишет
@@ -117,8 +131,6 @@ static uint32_t alert_tick_ms = 0;
 SNS_CFG          Sns_Cfg_struct;
 SNS_CFG          Cfg_structdef_read;
 TEMPSENSOR_CALIB tempsensor_calib;
-DEVICE_TURNED    device_turn = DEVICE_TURNED_OFF_PRE_INIT;
-uint8_t          SoftResetProgram = 0;   /* 1 = команда мягкой перезагрузки прошивки: */
 SNS_Dev_Type     Connected_device;   /* свод подключённого под-устройства AVIS*/
 BLE_TELEMETRY    Ble_telemetry;      /* телеметрия BLE-окружения (маяки/СИЗ/признак AVIS)*/
 uint8_t          deveui_com[8];      /* копия DevEUI для модулей COM/LTE*/
@@ -310,7 +322,7 @@ void Timer_Tick_1ms(void)
 	   button_flag/button_count вместе с button1), но счётчик СВОЙ и растёт
 	   отдельно: порог SOS (VECTOR_MENU_PRESS_SOS_MS, 3 с) длиннее обычного
 	   LONG (1.5 с), а decode_button() в Menu_vector.c обнуляет button1.
-	   Читает счётчик Button_Sos() (Menu_vector.c, по образцу Avis Button_Sos). */
+	   Читает счётчик Button_Sos() (Menu_vector.c, стандартная практика Button_Sos). */
 	if(button_sos.button_flag){
 		button_sos.button_count++;
 	}
@@ -346,15 +358,6 @@ void Timer_Tick_1s(void)
 	   При включении Pre_Init читает BKP0 ПОСЛЕ конфигурации.                */
 
 	Countdown_Timer_Rtc();
-
-#if CONFIG_UART
-	if(timer_end_data_exchange){
-		timer_end_data_exchange --;
-		if(!timer_end_data_exchange){
-			flag_end_data_exchange = 1;
-		}
-	}
-#endif
 }
 
 /* Таймаут кадра COM-порта. Weak-заглушка: реализация появится вместе с
@@ -372,15 +375,11 @@ __attribute__((weak)) void Uart_Command_Receive_Timer_Inc(void)
  * ============================================================================ */
 void Vector_Run_Board_Init(void)
 {
+  fw_update_init();  /* PWR + BKP-доступ */
+
 #if VECTOR_AUDIO_SELFTEST
   uint32_t i;
 #endif
-
-  /* 0. Такт SRAM4 (16 КБ @0x28000000) по умолчанию ВЫКЛЮЧЕН (RCC_AHB3ENR.31):
-        без него обращение к секции .sram4 (buffer_transmit[] из buffer.c) -
-        это bus fault. Включаем до первого использования. Для сна потом не
-        забыть биты SRAM4PD/SRAM4PDS.                                        */
-  __HAL_RCC_SRAM4_CLK_ENABLE();
 
   /* 0b. Разрешить доступ к backup-домену (снять PWR DBP): ранее часы прибора
         working_hours - Unix-секунды из КАЛЕНДАРЯ RTC (RTC_ReadTime/
@@ -426,7 +425,7 @@ void Vector_Run_Board_Init(void)
 #if VECTOR_TASKS_ENABLE
 
 /* коэффициент пересчёта концентрации для RF-пакетов (LoRa/BLE). В Avis -
-   таблица conversion_factor_rf[] из Avis_Menu_Functionality.c (пересчёт
+   таблица conversion_factor_rf[] из Menu_vector_Functionality.c (пересчёт
    мг/м³ <-> PPM <-> %НКПР по настройкам канала); порт таблицы - за автором.
    Слабая заглушка: 1.0 (данные AVIS приходят по BLE УЖЕ масштабированными -
    Ble_CompleteDataSet отправителя применяет ту же формулу, поэтому для
@@ -495,7 +494,7 @@ static void receiver_task_function(ULONG thread_input)
      не начинается: working_hours ещё может нести ПРОШЛОЕ значение из конфига,
      и сверка отравила бы backup-домен (стартовая гонка, PLAN п.59); в measure
      порядок гарантирован вызовом Pre_Init в том же потоке до цикла.        */
-  while (device_turn == DEVICE_TURNED_OFF_PRE_INIT)
+  while (sys_state.power == DEVICE_TURNED_OFF_PRE_INIT)
   {
     VTICK_SLEEP_MS(VECTOR_TASKS_RECEIVER_DELAY_MS);
   }
@@ -514,6 +513,11 @@ static void receiver_task_function(ULONG thread_input)
     /* if (TEST_STATUS_COMMON_BIT(ST_COMMON_BIT_DATA_EXCHANGE)) */
     {
       mod_receive_call(TASK_MOD_COM);
+//      uint8_t test_req[] = {0x01, 0x03, 0x00, 0x00, 0x00, 0x01, 0x84, 0x0A};
+//      for (int i = 0; i < sizeof(test_req); i++) {
+//          InputBuffer[TYPE_USART].buffer[InputBuffer[TYPE_USART].end] = test_req[i];
+//          InputBuffer[TYPE_USART].end = (InputBuffer[TYPE_USART].end + 1) % 255;
+//      }
       command_message();
     }
 #endif
@@ -573,7 +577,7 @@ static void measure_task_function(ULONG thread_input)
   {
     tasks_status.cnt_measure_passes++;
 
-    if(device_turn != DEVICE_TURNED_OFF){
+    if(sys_state.power != DEVICE_TURNED_OFF){
 		/* Такт 1 с ставит Timer_Tick_1ms() (TIM3); флаг сбрасываем сами - как в
 		   measure_task_function на других приборах.                            */
 		if (timer.flag_1s)
@@ -644,9 +648,9 @@ static void ble_task_function(ULONG thread_input)
 {
   (void)thread_input;
 
-  /* В рабочий режим НЕ входим до конца Vector_Run_Pre_Init (device_turn,
+  /* В рабочий режим НЕ входим до конца Vector_Run_Pre_Init (sys_state.power,
      п.60) - как receiver.                                                    */
-  while (device_turn == DEVICE_TURNED_OFF_PRE_INIT)
+  while (sys_state.power == DEVICE_TURNED_OFF_PRE_INIT)
   {
     VTICK_SLEEP_MS(VECTOR_TASKS_BLE_DELAY_MS);
   }
@@ -674,7 +678,7 @@ static void lora_task_function(ULONG thread_input)
 {
   (void)thread_input;
 
-  while (device_turn == DEVICE_TURNED_OFF_PRE_INIT)
+  while (sys_state.power == DEVICE_TURNED_OFF_PRE_INIT)
   {
     VTICK_SLEEP_MS(VECTOR_TASKS_LORA_DELAY_MS);
   }
@@ -702,7 +706,7 @@ static void lte_task_function(ULONG thread_input)
 {
   (void)thread_input;
 
-  while (device_turn == DEVICE_TURNED_OFF_PRE_INIT)
+  while (sys_state.power == DEVICE_TURNED_OFF_PRE_INIT)
   {
     VTICK_SLEEP_MS(VECTOR_TASKS_LTE_DELAY_MS);
   }
@@ -776,11 +780,6 @@ static void lvgl_task_function(ULONG thread_input)
 void Vector_Run_Pre_Init(void)
 {
   LOG_I(VLOG_M_TASKS, "pre init");
-
-  /* Бренд прибора (MIRAX/BACS) из последней страницы внутренней flash -
-     первой строкой, как Init_Build_Type() в Avis_Run_Pre_Init.      */
-  Init_Build_Type();
-
   //----------------------------------------------------------------------------
   // Для уменьшения потребления, пин PWR_WAKEUP_PIN4_LOW_1 на всякий случай, так как в слип наврятли мы войдем
 	HAL_PWR_EnableWakeUpPin(PWR_WAKEUP_PIN4_LOW_1);
@@ -818,20 +817,24 @@ void Vector_Run_Pre_Init(void)
        CurrentAddrFile=0: журнал начинался заново СО СТИРАНИЕМ сектора
        0x402000 (история терялась). Взводим запрос - штатный
        Vector_RunFlashMemory() запишет конфиг в первое окно тишины.       */
-    SaveConfig = 1u;
+    cmd_state.save_config = 1u;
   }
+
+  /* Бренд прибора (MIRAX/BACS) из последней страницы внутренней flash -
+     первой строкой, как Init_Build_Type() в Vector_Run_Pre_Init.      */
+  Init_Build_Type();
 
   /*  (замечание автора п.4): указатели архива хранятся ОТДЕЛЬНО от конфига
      в странице-кольце SF_LOG_PTR и сохраняются после каждой записи журнала.
      При старте страница сканируется всегда (позиция следующей записи), а в
      конфиг cur/beg переносятся только если конфиг прочитался - аналог
-     ReadCurrentAddrFile() в Avis_Run_Pre_Init (в else-ветке Avis он
+     ReadCurrentAddrFile() в Vector_Run_Pre_Init (в else-ветке Avis он
      закомментирован).                                                      */
   (void)log_ptr_load(&Sns_Cfg_struct, cfg_ok);
 
   Sns_Cfg_struct.Working_data.working_hours = RTC_ReadTime();
   /* Часы перекрыты календарём - с этого момента сверка в receiver безопасна;
-     сам receiver ещё спит на гейте device_turn (включится в конце Pre_Init,
+     сам receiver ещё спит на гейте sys_state.power (включится в конце Pre_Init,
      ниже) - стартовая гонка «старый wh из конфига -> календарь» закрыта
      состоянием прибора (PLAN п.59-60).                                    */
 
@@ -841,14 +844,6 @@ void Vector_Run_Pre_Init(void)
      показания батареи/сенсоров, а не нули до sensors_init().             */
   START_TIMER_RTC(TIMER_RTC_LOG,
                   log_archive_period_s(Sns_Cfg_struct.Config_archive.Archiveinterval));
-
-  /* Датчики на I2C1: BME280 / LIS3DH / MAX17048 (включаются CONFIG_*).
-     Результат - в sensors_status.*_ok и в логе.                            */
-  /* MAX17048: quickStart + лимиты напряжения от BAT_MIN/BAT_MAX конфига
-     (автор) - до sensors_init(), конфиг к этому моменту прочитан.     */
-  Battery_Init();
-
-  sensors_init();
 
   /* Биты включения модулей обмена. Конфиг уже прочитан выше, но биты TURN_ON_*
      в сохранённом State могут отсутствовать (первый пуск / сброс конфига),
@@ -887,7 +882,7 @@ void Vector_Run_Pre_Init(void)
   ui_lv_init();
 #endif
 
-  /* TODO: по образцу Avis_Run_Pre_Init():
+  /* TODO: по образцу Vector_Run_Pre_Init():
      - включить питание/сброс модулей: LTE_EN, LTE_RESET, BLE_RESET, GNSS_RST;
      - инициализировать модули: Lora_Init(&Sns_Cfg_struct), Ble_Init(serial);
      - взвести статусы ST_COMMON (TURN_ON_BLE/LORA/GPS/GSM) из конфига.        */
@@ -903,18 +898,18 @@ void Vector_Run_Pre_Init(void)
      Порядок важен: сначала журнал/часы, потом состояние.
      Прибор ВЫКЛЮЧЕН (указание автора к SCREEN_START): включение - долгое
      нажатие Button1, его обрабатывает Button_Run_Start() (Menu_vector.c) из
-     Vector_Run_Indication() при device_turn == DEVICE_TURNED_OFF - там же
+     Vector_Run_Indication() при sys_state.power == DEVICE_TURNED_OFF - там же
      инициализируется ПАНЕЛЬ (LCD_Init; сам LVGL/UI создан выше, до потоков),
      звучит AlertSeq_PowerOn и взводится TIMER_RTC_WARM (TIME_RTC_START, 60 с).
-     До конца прогрева device_turn = DEVICE_TURNED_ON_1 и экран SCREEN_START,
+     До конца прогрева sys_state.power = DEVICE_TURNED_ON_1 и экран SCREEN_START,
      по истечении Menu_Run() ставит DEVICE_TURNED_ON и SCREEN_MEASURE.
      Прежнее DEVICE_TURNED_ON здесь означало бы «включён без инициализации
      экрана»: LCD_Init() кроме Button_Run_Start не зовёт никто, а Menu_Draw()
      при LCD_Get_flag_init() == 0 выходит сразу - картинки бы не было.     */
 #if 1
-  device_turn = DEVICE_TURNED_OFF;
+  sys_state.power = DEVICE_TURNED_OFF;
 #else
-  device_turn = DEVICE_TURNED_ON;
+  sys_state.power = DEVICE_TURNED_ON;
 #if (CONFIG_TYPE_LCD_TFT != 0)
 		if (LCD_Get_flag_init() == 0u){
 			LCD_Init();
@@ -938,17 +933,6 @@ void Vector_Run_Measure(void)
      (батарея). Значения уходят в Sns_Cfg_struct.Config_common и в
      sensors_status; ошибки шины - в ST_COMMON_BIT_ERR_*.                   */
   sensors_read();
-
-  /* Поворот экрана по акселерометру: прерывание ACCEL_INT (PC11) только
-     ставит флаг, ориентацию определяет lis3dh_update_all() внутри
-     sensors_read(), а экран крутим здесь - в одном потоке с остальной
-     индикацией, чтобы не получить двух владельцев дисплея.                 */
-#if (CONFIG_TYPE_LCD_TFT && VECTOR_SCREEN_ROTATION)
-  if (sensors_rotation_changed() != 0u)
-  {
-    TFT_Rotation(sensors_status.Screen_rotation);   /* из sensors_status */
-  }
-#endif
 
   /* BLE/LoRa/LTE ВЫНЕСЕНЫ в свои потоки (ble_task/lora_task/lte_task; п.65 +
      решение автора «для Lte_Run тоже нужен свой поток») - здесь остался GPS;
@@ -1001,16 +985,16 @@ void Vector_RunFlashMemory(void)
      SaveConfigDefault - записать ТЕКУЩИЙ конфиг в ЗАВОДСКУЮ область
                          SF_CONFIG_DEFAULT («что было с завода» для меню/COM;
                          с дефолтами первого пуска НЕ связана).              */
-  if (SaveConfigDefault != 0u)
+  if (cmd_state.save_config != 0u)
   {
     int rc;
 
-    SaveConfigDefault = 0u;
+    cmd_state.save_config = 0u;
     rc = save_param((uint8_t *)&Sns_Cfg_struct, (uint16_t)sizeof(SNS_CFG), SF_CONFIG_DEFAULT);
     if (rc == EXT_BUSY)
     {
       tasks_status.cnt_flash_defers++;
-      if (SaveConfigDefault == 0u) { SaveConfigDefault = 1u; }  /* вернуть */
+      if (cmd_state.save_config == 0u) { cmd_state.save_config = 1u; }  /* вернуть */
     }
     else if (rc == 0)
     {
@@ -1021,16 +1005,16 @@ void Vector_RunFlashMemory(void)
       tasks_status.cnt_flash_errors++;
     }
   }
-  else if (SaveConfig != 0u)
+  else if (cmd_state.save_config != 0u)
   {
     int rc;
 
-    SaveConfig = 0u;
+    cmd_state.save_config = 0u;
     rc = save_param((uint8_t *)&Sns_Cfg_struct, (uint16_t)sizeof(SNS_CFG), SF_CONFIG_BASE);
     if (rc == EXT_BUSY)
     {
       tasks_status.cnt_flash_defers++;
-      if (SaveConfig == 0u) { SaveConfig = 1u; }   /* вернуть запрос */
+      if (cmd_state.save_config == 0u) { cmd_state.save_config = 1u; }   /* вернуть запрос */
     }
     else if (rc == 0)
     {
@@ -1041,7 +1025,7 @@ void Vector_RunFlashMemory(void)
       tasks_status.cnt_flash_errors++;
     }
   }
-  else if (ReadConfigDefault != 0u)
+  else if (cmd_state.load_config_default != 0u)
   {
     /* СБРОС К ЗАВОДСКИМ (подтверждено автором): заводской конфиг из
        области SF_CONFIG_DEFAULT читается в РАБОЧИЙ Sns_Cfg_struct. Область
@@ -1052,8 +1036,8 @@ void Vector_RunFlashMemory(void)
        чтобы закрепить его во flash, вызывающий дополнительно взводит
        SaveConfig. Чтение через flash: под звуком возможен EXT_BUSY (ветка
        больше НЕ за внешним гейтом) - запрос в этом случае не выполняется,
-       повтор - из меню/COM.                                                */
-    ReadConfigDefault = 0u;
+       повтор - из меню/COM.                                               */
+	  cmd_state.load_config_default = 0u;
     if (read_param((uint8_t *)&Cfg_structdef_read, (uint16_t)sizeof(SNS_CFG),
                    SF_CONFIG_DEFAULT) != 0u)
     {
@@ -1078,7 +1062,7 @@ void Vector_RunFlashMemory(void)
       /* Как в Avis: закрепить сброс в рабочей области + режим обмена данными */
       SET_STATUS_COMMON_BIT(ST_COMMON_BIT_DATA_EXCHANGE);
       Sys_Cfg_Unlock();
-      SaveConfig = 1u;
+      cmd_state.save_config = 1u;
       LOG_I(VLOG_M_SYS, "config: factory defaults restored (wh=%u s, log %u..%u kept)",
             wh, beg, cur);
     }
@@ -1091,24 +1075,33 @@ void Vector_RunFlashMemory(void)
 }
 
 /* Сервисные действия: вызываются из потока измерений каждый проход (50 мс).
-   Аналог Avis_Options_System(). КОНТЕКСТ: поток measure_task (перенесено из
+   Аналог Vector_Options_System(). КОНТЕКСТ: поток measure_task (перенесено из
    receiver_task решением автора).                                            */
 void Vector_Options_System(void)
 {
-  /* Реализовано (автор): мягкая перезагрузка прошивки (SoftResetProgram
+  Command_vector_ExecutePendingActions(); /* обработать командные регистры 0x0F00+ */
+  fw_boot_complete();  /* Очистка флага APPLI после перезагрузки бутлоадера */
+
+  /* Очищаем флаг обновления при старте приложения.
+     Если флаг установлен - значит бутлоадер уже применил прошивку,
+     и мы не должны снова уходить в бутлоадер. */
+  if (fw_bkp_read() == BKP_FLAG_APPLY)
+  {
+    fw_bkp_clear();
+  }
+
+  /* Реализовано (автор): мягкая перезагрузка прошивки (sys_state.soft_reset
      + таймер TIMER_RTC_SOFT_RESET_PROGRAM -> событие TYPE_FW_UPDATE ->
-     NVIC_SystemReset) и секундное обслуживание батареи (Avis_Battery_System,
+     NVIC_SystemReset) и секундное обслуживание батареи (Battery_System,
      weak-заглушка) со сверкой часов с календарём RTC (RTC_ReadTime/WriteTime).
-     TODO: по образцу Avis_Options_System():
      - стирание внутренней flash по команде (FlashErase);
      - окончание режима обмена данными: очистить ST_COMMON_BIT_DATA_EXCHANGE
        и ST_COMMON_BIT_BLOCK_SOUND;
-     - уход в сон при CONFIG_SLEEP (PLAN.md раздел 5, этап 5).
      save_event_type_2 ниже пишет во flash уже из потока Measure Task -
      правило «во flash пишет только Measure Task» соблюдается; «предсмертная»
      запись перед NVIC_SystemReset остаётся best-effort (EXT_BUSY -> короткий
      ретрай внутри).                                                          */
-	if(SoftResetProgram){
+	if(sys_state.soft_reset){
 		if(TEST_TIMER_RTC(TIMER_RTC_SOFT_RESET_PROGRAM)){
 			RESET_TIMER_RTC(TIMER_RTC_SOFT_RESET_PROGRAM);
 #if CONFIG_SAVE_PARAM_LOG
@@ -1116,10 +1109,24 @@ void Vector_Options_System(void)
 #endif
 //			Go_To_User_App();
 			HAL_TIM_Base_Stop_IT(&htim3);
+			fw_bkp_write(BKP_FLAG_APPLY);  /* Флаг для бутлоадера: применить прошивку */
 			NVIC_SystemReset();
 		}
 	}
 	//----------------------------------------------------------------------------
+	/* Стирание/перезапись бутлоадера (аналог if(FlashErase) в Vector_Options_System).
+	   Выполняется здесь: стирание страницы того же банка останавливает CPU
+	   на единицы мс - звук к этому моменту уже заблокирован режимом обмена. */
+	if(cmd_state.erase_mode){
+		uint16_t mode = cmd_state.erase_mode;
+		cmd_state.erase_mode = 0;
+		if(mode == 2u){
+			(void)boot_flash_restore();
+		}
+		else{
+			(void)boot_flash_erase();
+		}
+	}
 	if(timer.flag_start_work_bat_sys){
 		timer.flag_start_work_bat_sys = 0;
 		if(RTC_ReadTime() != Sns_Cfg_struct.Working_data.working_hours){
@@ -1127,6 +1134,17 @@ void Vector_Options_System(void)
 		}
 	}
 	//----------------------------------------------------------------------------
+
+#if CONFIG_UART
+	/* Окончание режима обмена по таймауту неактивности (30 сек).
+	   Таймер перезапускается в USART3_IRQHandler при каждом принятом байте. */
+	if(TEST_TIMER_RTC(TIMER_RTC_DATA_EXCHANGE_END)){
+		RESET_TIMER_RTC(TIMER_RTC_DATA_EXCHANGE_END);
+		CLEAR_STATUS_COMMON_BIT(ST_COMMON_BIT_DATA_EXCHANGE);
+		CLEAR_STATUS_COMMON_BIT(ST_COMMON_BIT_BLOCK_SOUND);
+		sys_state.process = SYS_PROC_IDLE;
+	}
+#endif
 }
 
 //==============================================================================
@@ -1188,7 +1206,7 @@ void Battery_Init(void)
  * Слабые (__attribute__((weak))) заглушки. Когда перенесёте реализацию в свой
  * файл модуля (Ble.c, Lte.c, Uart_Channel.c), сильное определение заменит
  * заглушку при линковке - править main_vector.c не придётся.
- * Внутри каждой заглулки тело закрыто #if CONFIG_* - как в Avis_main.c:
+ * Внутри каждой заглулки тело закрыто #if CONFIG_* - стандартный паттерн_main.c:
  * модуль выключен конфигурацией, вызов остаётся, тело пустое.
  * ============================================================================ */
 
@@ -1207,7 +1225,7 @@ __attribute__((weak)) void command_message(void)
 /* BLE-модуль (USART3): weak-заглушка приёма. ВНИМАНИЕ: с подключённым
    Ble_vector.c (CONFIG_BLE=1) замещается ПУСТЫМ strong-символом - обмен с
    модулем синхронный внутри Ble_TransmitReceive (Measure Task), он и есть
-   единственный читатель кольца TYPE_BLE (как в Avis: Receiver Task BLE не
+   единственный читатель кольца TYPE_BLE (стандартный паттерн: Receiver Task BLE не
    обслуживает). Тело ниже - только на случай CONFIG_BLE=1 БЕЗ Ble_vector.c. */
 __attribute__((weak)) void Ble_Receive(void)
 {
@@ -1260,7 +1278,7 @@ __attribute__((weak)) void Lte_Receive(void)
 __attribute__((weak)) void Ble_Run(void)
 {
 #if CONFIG_BLE
-  /* TODO: по образцу Avis_main.c:
+  /* TODO: стандартная практика_main.c:
      if (TEST_STATUS_COMMON_BIT(ST_COMMON_BIT_TURN_ON_BLE)) {
        Ble_Init(serial) / Ble_MsdDataSet(&Sns_Cfg_struct) / Ble_MsdDataSleep()
        по таймерам TIMER_RTC_BLE_DATA_INIT / _SET / _SLEEP
@@ -1279,7 +1297,7 @@ __attribute__((weak)) void Ble_Run(void)
 __attribute__((weak)) void Lora_Run(void)
 {
 #if CONFIG_LORA
-	if((device_turn != DEVICE_TURNED_OFF) || (Lora_system_msg_read() == 1))
+	if((sys_state.power != DEVICE_TURNED_OFF) || (Lora_system_msg_read() == 1))
 	{
 		/* ЕДИНСТВЕННЫЙ мост внешних данных в LoRa-модуль (решение автора,
 		   PLAN п.63): раз в секунду обновить lora_in (время/батарея/периоды/

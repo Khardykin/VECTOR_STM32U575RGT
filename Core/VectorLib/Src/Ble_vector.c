@@ -1070,7 +1070,7 @@ void Ble_Receive(void)
  */
 void Ble_Run(void)
 {
-	if (device_turn != DEVICE_TURNED_OFF) {
+	if (sys_state.power != DEVICE_TURNED_OFF) {
 		Ble_UpdateInputData();					/* входной мост (п.66) */
 		if (ble_in.turn_on != 0u) {
 			if ((get_state_init_flag_ble() == 0u) &&

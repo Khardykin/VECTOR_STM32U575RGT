@@ -30,7 +30,7 @@ extern "C" {
 #endif
 
 /* Прибор включён (не в режиме TURN_OFF). */
-#define VECTOR_DEVICE_IS_ON()   (device_turn != DEVICE_TURNED_OFF)
+#define VECTOR_DEVICE_IS_ON()   (sys_state.power != DEVICE_TURNED_OFF)
 
 /* --- тики таймеров приёма модулей ------------------------------------------
  * TIME_DEL_1 - период, с которым вызываются Uart_Gps_Receive_Timer_Inc() и
@@ -127,5 +127,12 @@ int      RTC_WriteTime(uint32_t TimeCounter);  /* 0 = ok, -1 = отказ       
 #ifdef __cplusplus
 }
 #endif
+
+
+/* ==========================================================================
+ * Флаги для BKP-регистров RTC (переживают reset, используются для связи
+ * между application и bootloader)
+ * ========================================================================== */
+#define BKP_FLAG_APPLY  0xA5A5F0F0u   /* "применить прошивку из SPI flash" */
 
 #endif /* VECTOR_MACROS_H */

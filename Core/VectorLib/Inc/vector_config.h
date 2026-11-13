@@ -257,7 +257,7 @@
 #define VECTOR_AUDIO_LOOP_PAUSE_MS 500u
 #endif
 
-/* --- РАБОЧЕЕ: потоки прибора (main_vector.c, по образцу Avis_main.c) -------
+/* --- РАБОЧЕЕ: потоки прибора (main_vector.c, стандартная практика_main.c) -------
  * Два потока, как на другом приборе:
  *   "Receiver Task" - приём и парсинг ПО КАЖДОМУ UART: command_message() (COM),
  *                     Lora_Receive() (LoRa), Ble_Receive(), Lte_Receive(),
@@ -572,13 +572,14 @@
 #define ALERT_PAUSE_BATCRIT_MS           200u
 #endif
 
-/* Локальная газовая тревога ПО ПОРОГАМ подключённого газоанализатора Avis
-   (автор: «где-то по порогам с Ависа, где-то от сервера»): маска битов
-   Connected_device.StateErr, которые считаются загазованностью. По умолчанию
-   биты 0..4 = Порог 1/2/3, STEL, TWA (enum ST_GA_ERR, shared_types.h). Бит 5
-   «Превышение диапазона» намеренно не входит: это не тревога по газу.      */
+/* Газовая тревога по КАНАЛАМ газоанализатора (patch_4, требование автора):
+   биты 0..5 ST_GA_ERR ЛЮБОГО канала Sensor[i].StateErr (Порог 1/2/3, STEL,
+   TWA, Превышение диапазона) -> ALERT_GAS_ALARM. Бит 6 (SENSOR_FAILED) ->
+   отдельный ALERT_GA_SENSOR_FAIL, биты 7+ не индицируем. Смотрим ПО КАНАЛАМ,
+   а не по своду Connected_device.StateErr: свод (ERROR_MASK_ST_1) смешивает
+   пороги с ошибками калибровки - была бы ложная тревога.                   */
 #ifndef ALERT_GAS_THR_MASK
-#define ALERT_GAS_THR_MASK               0x001Fu
+#define ALERT_GAS_THR_MASK               0x003Fu
 #endif
 
 /* АВТООЧИСТКА статусов с одноразовым источником (колонка hold_s в таблице
@@ -612,7 +613,7 @@
 /* --- БАТАРЕЯ: статусы низкого и критического заряда -----------------------
  * Решение автора: Alert_vector.c сам считает уровни по напряжению MAX17048
  * (sensors_status.battery_charge_volt, мВ) и порогам конфига BAT_LIM_1 (низкий)
- * / BAT_LIM_2 (критический) - машина состояний батареи Avis_Battery_System()
+ * / BAT_LIM_2 (критический) - машина состояний батареи Battery_System()
  * в main_vector.c пока weak-заглушка, и биты StateErr никто не взводил. Alert
  * заодно ЗЕРКАЛИТ биты CRITICAL_LOW_BATTERY / CRITICAL_BATTERY в
  * Config_common.StateErr (под Sys_Cfg_Lock/Unlock), чтобы их видели экран
@@ -633,7 +634,7 @@
  * ADVMSDDATAGET (Ble_Run по TIMER_RTC_BLE_DATA_SET = 60 с); ответ модуля -
  * hex-структура str_ble_data_set_t (данные отправителя, прибора Avis) ->
  * Connected_device. Тайминги обмена (BLE_WAIT_UART_TIMEOUT/DELAY, повторы) -
- * в Ble_vector.h, все как в Avis.
+ * в Ble_vector.h, все стандартный паттерн.
  * переключатели VECTOR_BLE_FRAME_TMO_MS / VECTOR_BLE_MAX_LINE /
  * VECTOR_BLE_DEV_ID УДАЛЕНЫ: неблокирующая строковая машина больше не нужна
  * (обмен синхронный, команды фиксированные), а dev_id - поле принимаемой
@@ -641,17 +642,35 @@
 
 /* --- Основа меню (Menu_vector.c) ----------------------------------
  * Жесты кнопок декодируются из button_count (счёт в TIM3 1 кГц = мс,
- * ставит EXTI) по образцу Button_1/2/3_Menu из Avis_Menu_2.c:
- *   SHORT  - нажатие дольше антидребезга, отпущено до LONG;
- *   LONG   - удержание >= VECTOR_MENU_PRESS_LONG_MS (срабатывает ДО отпускания);
- *   DOUBLE - два SHORT с интервалом < VECTOR_MENU_DOUBLE_MS;
- *   SHORT_LONG - SHORT, затем LONG быстрее DOUBLE-окна;
+ * ставит EXTI) по образцу Button_1/2/3_Menu из Menu_vector_2.c:
+ *   SHORT  - нажатие дольше антидребезга, выдаётся ОТЛОЖЕННО: на
+ *            VECTOR_MENU_DOUBLE_MS после отпускания, если второй клик так и не
+ *            пришёл (иначе двойное нажатие давало бы лишнее одиночное действие);
+ *   LONG   - удержание >= VECTOR_MENU_PRESS_LONG_MS: срабатывает ПО ТАЙМЕРУ,
+ *            пока кнопка ещё зажата (по нему сразу запускается обратный отсчёт -
+ *            выключение прибора или SOS), отпускание после него подавляется
+ *            (long_fired) и не заряжает SHORT;
+ *   DOUBLE - два SHORT: 2-е нажатие началось в окне VECTOR_MENU_DOUBLE_MS
+ *            (+ VECTOR_MENU_POLL_MS на квантование 100-мс опроса);
+ *   SHORT_LONG - SHORT, затем LONG, начавшийся в том же окне (срабатывает по
+ *            таймеру, как LONG);
  *   FAKE   - слишком короткое (дребезг).
- * SOS - ОТДЕЛЬНЫЙ счётчик button_sos (в stm32u5xx_it.c он зеркалит Button1:
- * те же EXTI-флаги, свой button_count), порог VECTOR_MENU_PRESS_SOS_MS
- * длиннее обычного LONG: удержание Button1 3 с (Avis Button_Sos с
- * BUTTON_PRESS_LONG_SOS). Обратный отсчёт до подачи SOS - задел автора
- * (экран/роллер ROLLER_SOS и LCD_CountdownToSOS уже есть).
+ * DOUBLE без отдельного спецдействия на текущем экране обрабатывается как
+ * один обычный SHORT (menu_navigate -> menu_as_short): двойное нажатие не
+ * должно проглатываться впустую.
+ * ВХОД В МЕНЮ: SCREEN_MEASURE -> SCREEN_MENU по Button3 SHORT_LONG.
+ * ПИТАНИЕ: включение и выключение прибора - Button3 (LONG): при выключенном
+ * приборе Button_Run_Start(), при включённом - Menu_TurnOff() (SCREEN_START и
+ * SCREEN_MEASURE, кроме страниц сообщений).
+ * SOS - ОТДЕЛЬНЫЙ счётчик button_sos: на одну кнопку PB1 ведутся ДВЕ
+ * независимые структуры - button1 (жесты навигации) и button_sos (SOS).
+ * В stm32u5xx_it.c button_sos зеркалит Button1 (те же EXTI-флаги, СВОЙ
+ * button_count), порог VECTOR_MENU_PRESS_SOS_MS длиннее обычного LONG:
+ * удержание Button1 3 с (Avis Button_Sos с BUTTON_PRESS_LONG_SOS). При
+ * включении/выключении/отмене отсчёта обе структуры гасятся через
+ * Menu_ResetButtons() (Menu_vector.c) - иначе остаются «призрачные» жесты.
+ * Обратный отсчёт до подачи SOS - задел автора (экран/роллер ROLLER_SOS и
+ * LCD_CountdownToSOS уже есть).
  * Авто-возврат на главный экран: любой жест перезапускает TIMER_RTC_MAIN_RESET
  * (секундный таймер прибора), по его expiry Menu_Run() возвращает SCREEN_MAIN.
  * приоритет жестов ПОСТОЯННЫЙ - Button1 > Button2 > Button3 (автор, п.3);
@@ -673,8 +692,27 @@
 #ifndef VECTOR_MENU_DOUBLE_MS
 #define VECTOR_MENU_DOUBLE_MS       400u
 #endif
+/* Период опроса меню: Menu_Run() вызывается из потока LVGL Task по
+   timer.flag_100ms, поэтому и начало нажатия, и окно DOUBLE измеряются с
+   квантованием до VECTOR_MENU_POLL_MS. Константа компенсирует это в окне
+   двойного клика (иначе настоящий двойной с паузой 250-400 мс распадался бы
+   на два одиночных). Держать равной периоду опроса.                       */
+#ifndef VECTOR_MENU_POLL_MS
+#define VECTOR_MENU_POLL_MS         100u
+#endif
+/* Обратный отсчёт удержания (patch_4, как CountdownToShutdown/CountdownToSOS
+   Avis): после LONG-порога кнопка должна оставаться зажатой ещё N мс; цифра
+   на экране меняется каждую секунду таймера, тик звука+света - раз в секунду
+   (статусы ALERT_SHUTDOWN / ALERT_SOS_COUNTDOWN). Отпустил раньше - отсчёт
+   и индикация гаснут мгновенно.                                            */
+#ifndef VECTOR_COUNTDOWN_SHUTDOWN_MS
+#define VECTOR_COUNTDOWN_SHUTDOWN_MS 3000u
+#endif
+#ifndef VECTOR_COUNTDOWN_SOS_MS
+#define VECTOR_COUNTDOWN_SOS_MS      3000u
+#endif
 #ifndef VECTOR_MENU_AUTO_RETURN_S
-#define VECTOR_MENU_AUTO_RETURN_S   30u
+#define VECTOR_MENU_AUTO_RETURN_S   60u
 #endif
 #ifndef VECTOR_MENU_ITEMS
 #define VECTOR_MENU_ITEMS           4u   /* пунктов в SCREEN_MENU (заглушка: по
@@ -730,12 +768,7 @@
  *                           TMR8 CH3, период 249). Сейчас НЕ используется:
  *                           ШИМ настроен в кубе (TIM8_CH1 PC6 AF3, PSC 159 /
  *                           ARR 39 -> 25 кГц), backlight_set() масштабирует
- *                           скважность от фактического ARR таймера.
- *
- * ЧАСТОТА SPI2: в кубе сейчас Baud Rate Prescaler = 2, то есть 80 МГц при
- * PCLK1 160 МГц. Для ST7789P3 это выше допустимого (запись ~62.5 МГц max) -
- * поставьте /4 (40 МГц) или /8 (20 МГц), иначе возможны битые пиксели и
- * зависания выдачи кадра.                                                    */
+ *                           скважность от фактического ARR таймера.	*/
 #ifndef VECTOR_LCD_USE_LVGL
 #define VECTOR_LCD_USE_LVGL            1
 #endif
@@ -836,7 +869,7 @@
  *   становятся ((void)0), vector_log.c пустой, в прошивке не остаётся ни
  *   кода, ни строк. Это главный выключатель "для серии".                    */
 #ifndef VECTOR_LOG_ENABLE
-#define VECTOR_LOG_ENABLE         1
+#define VECTOR_LOG_ENABLE         0
 #endif
 
 #ifndef VECTOR_LOG_ITM

@@ -106,6 +106,7 @@ static volatile int32_t ap_vol_q15 = 32767;   /* 100% */
  * ap_mark_silent() - и поток плеера, и ISR завершения DMA.
  * ap_pending_idx: -1 = нет отложенного звука, >=0 = ждёт окончания текущего. */
 static volatile int32_t ap_pending_idx = -1;
+static volatile uint32_t ap_beep_total = 0;  /* 0 = длина по умолчанию */
 
 /* ----------------------------------------------------------------- ЦИКЛ ---
  * Режим "один звук по кругу": повторяется ПОСЛЕДНИЙ ЗАПУЩЕННЫЙ звук образа
@@ -329,7 +330,26 @@ static void stream_fill(uint8_t half)
     }
     else
     {
-      (void)memcpy(dst, ap_st.src + ap_st.loaded, want * 2u);
+      /* Аварийный писк: короткая бесшовная петля, повторяем по кругу до
+         audio_beep_samples; fade-in/out 4 мс на краях, чтобы не щёлкало. */
+      uint32_t i;
+      uint32_t fade = (AUDIO_SAMPLE_RATE * 4u) / 1000u;
+      for (i = 0; i < want; i++)
+      {
+        uint32_t pos = ap_st.loaded + i;
+        int32_t  s   = (int32_t)ap_st.src[pos % audio_beep_loop_samples];
+        if (pos < fade)
+        {
+          s = (s * (int32_t)pos) / (int32_t)fade;
+        }
+        else if (pos >= (ap_st.total - fade))
+        {
+          int32_t left = (int32_t)ap_st.total - (int32_t)pos;
+          if (left < 0) { left = 0; }
+          s = (s * left) / (int32_t)fade;
+        }
+        dst[i] = (int16_t)s;
+      }
       got = want;
     }
     ap_st.loaded += got;
@@ -472,15 +492,17 @@ static void apply_volume(int16_t *p, uint32_t n)
    Возврат: AUDIO_OK или AUDIO_ERR_IO (DMA не запустилась).                  */
 static audio_err_t beep_now(void)
 {
+  uint32_t total = (ap_beep_total != 0u) ? ap_beep_total : audio_beep_samples;
+  ap_beep_total = 0u;
 #if VECTOR_AUDIO_STREAM
-  if (stream_start_src(-2, 0, audio_beep_pcm, 0, audio_beep_samples) == AUDIO_OK)
+  if (stream_start_src(-2, 0, audio_beep_pcm, 0, total) == AUDIO_OK)
   {
-    LOG_I(VLOG_M_AUDIO, "beep started (stream), %u samples", audio_beep_samples);
+    LOG_I(VLOG_M_AUDIO, "beep started (stream), %u samples", total);
     return AUDIO_OK;
   }
 #endif
   {
-    int sai_rc = Sai_StartDMA((uint8_t *)audio_beep_pcm, audio_beep_samples);
+    int sai_rc = Sai_StartDMA((uint8_t *)audio_beep_pcm, audio_beep_loop_samples);
     if (sai_rc != 0)
     {
       audio_status.cnt_errors++;
@@ -489,11 +511,11 @@ static audio_err_t beep_now(void)
             (int32_t)sai_rc, Sai_GetErrorCode());
       return AUDIO_ERR_IO;
     }
-    LOG_I(VLOG_M_AUDIO, "beep started, %u samples", audio_beep_samples);
-    ap_mark_beep();              /* маркер: играет аварийный писк */
+    LOG_I(VLOG_M_AUDIO, "beep started, %u samples", total);
+    ap_mark_beep();
     audio_status.cnt_started++;
     ap_play_deadline  = VTICK_MS() +
-                        ((audio_beep_samples * 1000u) / AUDIO_SAMPLE_RATE) + AP_STUCK_MARGIN_MS;
+                        ((total * 1000u) / AUDIO_SAMPLE_RATE) + AP_STUCK_MARGIN_MS;
     return AUDIO_OK;
   }
 }
@@ -821,6 +843,7 @@ static void ap_thread_entry(ULONG arg)
       {
         stop_now();
         queue_clear();
+        ap_beep_total = (a == 0u) ? 0u : (((uint32_t)a * AUDIO_SAMPLE_RATE) / 1000u);
         (void)beep_now();
       }
       else if (cmd == AUDIO_CMD_PLAY)
@@ -1082,10 +1105,16 @@ int audio_selftest(void)
   int sai_rc;
   uint32_t t0 = VTICK_MS();          /* до планировщика = 0 */
   uint32_t guard = 0;
+  uint32_t cnt = 0;
+  uint8_t  dma_ok = 0;
+  /* Писк - короткая петля: circular DMA крутит её по кругу, полная длина
+     audio_beep_samples. Флаг приходит и на половину, и на конец петли,
+     поэтому до полной длины считаем 2 флага на петлю. */
+  uint32_t need = (audio_beep_samples * 2u) / audio_beep_loop_samples;
 
   ap_sai_blk_done = 0;
 
-  sai_rc = Sai_StartDMA((uint8_t *)audio_beep_pcm, audio_beep_samples);
+  sai_rc = Sai_StartDMA((uint8_t *)audio_beep_pcm, audio_beep_loop_samples);
   if (sai_rc != 0)
   {
     audio_status.cnt_errors++;
@@ -1094,21 +1123,24 @@ int audio_selftest(void)
           (int32_t)sai_rc);
     return 1;
   }
-  LOG_I(VLOG_M_AUDIO, "selftest: beep %u samples via SAI DMA (no queue, no ext flash)",
-        audio_beep_samples);
+  LOG_I(VLOG_M_AUDIO, "selftest: beep loop %u samples x %u via SAI DMA (no queue, no ext flash)",
+        audio_beep_loop_samples, need / 2u);
 
-  /* Ждём флаг из ISR завершения блока. В circular-режиме SAI не возвращается
-     в READY сама (HAL её не гасит), поэтому проверять состояние бесполезно -
-     нужен именно флаг. Ограничение по числу проходов (~1 с на 160 МГц), чтобы
-     не зависеть от исправности системного тика. Сразу после флага гасим
-     передачу: иначе circular DMA прокрутит писк по второму кругу.            */
-  while ((ap_sai_blk_done == 0u) && (guard < 40000000u))
+  /* Ждём флаги полублоков до полной длины писка; ограничение по числу
+     проходов (~1 с на 160 МГц). После набора гасим передачу. */
+  while ((cnt < need) && (guard < 40000000u))
   {
+    if (ap_sai_blk_done != 0u)
+    {
+      ap_sai_blk_done = 0u;
+      cnt++;
+      dma_ok = 1u;
+    }
     guard++;
   }
   Sai_StopDMA();
 
-  if (ap_sai_blk_done == 0u)
+  if (dma_ok == 0u)
   {
     audio_status.cnt_errors++;
     LOG_E(VLOG_M_AUDIO, "selftest: DMA started but NOT finished (GPDMA1_Channel11_IRQn?)");
@@ -1116,9 +1148,6 @@ int audio_selftest(void)
   }
 
   audio_status.cnt_played++;
-  /* guard - число проходов ожидания: по нему видно, насколько быстро пришла
-     DMA (selftest выполняется до планировщика, где тика RTOS ещё нет, поэтому
-     длительность оцениваем только так, время в проекте - см. vector_tick.h). */
   LOG_I(VLOG_M_AUDIO, "selftest: done, guard=%u (%u samples, expected ~%u ms)",
         guard, audio_beep_samples,
         (audio_beep_samples * 1000u) / AUDIO_SAMPLE_RATE);
@@ -1225,6 +1254,16 @@ audio_err_t audio_play_name(const char *name)
 void audio_beep(void)
 {
   ULONG msg = MSG(AUDIO_CMD_BEEP, 0);
+  if (tx_queue_send(&ap_queue, &msg, TX_NO_WAIT) == TX_SUCCESS)
+  {
+    (void)tx_semaphore_put(&ap_wake);
+  }
+}
+
+/* Писк заданной длины (мс). 0 = по умолчанию. Контекст: любой. */
+void audio_beep_ms(uint16_t ms)
+{
+  ULONG msg = MSG(AUDIO_CMD_BEEP, ms);
   if (tx_queue_send(&ap_queue, &msg, TX_NO_WAIT) == TX_SUCCESS)
   {
     (void)tx_semaphore_put(&ap_wake);
