@@ -42,6 +42,7 @@
 //--------------------------------------------------------------------------------------------------------------
 /* 4. Ядро проекта: общие типы/макросы, время (тик RTOS), лог, ThreadX */
 #include "shared_types.h"
+#include "boot_flash.h"
 #include "shared_macros.h"
 #include "vector_macros.h"
 #include "vector_tick.h"    /* VTICK_MS/VTICK_ELAPSED_MS: время ТОЛЬКО тик RTOS */
@@ -80,6 +81,7 @@
 #include "sfmap.h"          /* SF_CONFIG_BASE / SF_CONFIG_DEFAULT / SF_LOG_BASE */
 #include "extstore.h"       /* cfg_save/cfg_load + ext_read/ext_write/ext_erase_sector */
 #include "Config_save_read.h"
+#include "Command_vector.h"
 //--------------------------------------------------------------------------------------------------------------
 /* 7. Звук (плеер + образы клипов во внешней flash) */
 #include "audio_demo.h"
@@ -98,6 +100,7 @@
 #include "TFT.h"            /* LCD_Init()/TFT_Rotation + ui.h (LVGL/SquareLine) */
 #include "LCD_platform.h"   /* backlight_set(), низкий уровень SPI панели */
 #include "TFT_indicator.h"  /* слой индикации: LCD_* API (экраны/меню/виджеты) */
+#include "fw_update.h"
 #endif
 //===========================================================================================================================
 
@@ -180,10 +183,9 @@ typedef struct
 
 extern volatile sensors_status_t sensors_status;
 
-/* --- сервис (по образцу Avis) ------------------------------------------
- * SoftResetProgram: 1 = команда мягкой перезагрузки прошивки (взводит COM/
+/* --- сервис (стандартная практика) ------------------------------------------
+ * sys_state.soft_reset: 1 = команда мягкой перезагрузки прошивки (взводит COM/
  *   BLE-модуль ВМЕСТЕ с START_TIMER_RTC(TIMER_RTC_SOFT_RESET_PROGRAM, N)); */
-extern uint8_t SoftResetProgram;
 
 /* --- общие данные модулей обмена -------------------------------------- */
 extern uint8_t deveui_com[8];
@@ -221,5 +223,8 @@ void Vector_Run_Board_Init(void);
 /* Таймаут кадра COM-порта (1 мс): weak-заглушка, реализация появится вместе
    с command_message(). Зовётся из Timer_Tick_1ms().                        */
 void Uart_Command_Receive_Timer_Inc(void); /* 1 = экран надо повернуть (сброс)  */
+
+/* Стирание/перезапись внутренней flash (бутлоадер) */
+extern uint16_t FlashErase;
 
 #endif /* VECTORLIB_INC_MAIN_VECTOR_H_ */

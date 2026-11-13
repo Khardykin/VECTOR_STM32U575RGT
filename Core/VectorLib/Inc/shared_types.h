@@ -25,13 +25,14 @@ enum{
 	TIMER_MAIN_SCREEN,                              // Таймер возврата на главный экран
 	TIMER_SHUTDOWN,                                 // Таймер выключения прибора
 	TIMER_CHARGE_SOUND_VIBRO,						// Таймер включение звука и вибро при зарядке
+	TIMER_PRESS_SOS,                                // Обратный отсчёт SOS
 	TIMER_END,
 };
 //===========================================================================================================================
 //Таймера в 1S
 enum{
 	TIMER_RTC_LOG = 0,	                        	// Таймер на старта записи лога
-	TIMER_RTC_UART_RX_WAKE_UP,                      // Таймер на вход в сон, когда передача не активна, но включена
+	TIMER_RTC_DATA_EXCHANGE_END,                      // Таймер на вход в сон, когда передача не активна, но включена
 	TIMER_RTC_MAIN_RESET,                           // Таймер возврата на главный экран
 	TIMER_RTC_WARM,	                                // Таймер
 	TIMER_RTC_LOW_BAT,	                            // Таймер индикации низкого уровня батареи
@@ -67,27 +68,6 @@ typedef enum {
 	EN,
 }APPLICATIONLANGUAGE;
   
-// Состояние прибора (машина состояний автора, как в Avis).
-// СТАРТОВОЕ значение - DEVICE_TURNED_OFF_PRE_INIT: ни один поток НЕ входит в
-// рабочий цикл, пока Vector_Run_Pre_Init() не завершится и не выставит
-// DEVICE_TURNED_ON (в Avis эту роль играл device_turn_to_freertos).
-// Конкретно это закрывает стартовую гонку сверки календаря RTC (PLAN п.59):
-// receiver (Vector_Options_System) не может записать в календарь working_hours
-// ДО того, как Pre_Init перекрыл его значением RTC_ReadTime().
-typedef enum {
-	DEVICE_TURNED_ON = 0,	             			// Включен
-	DEVICE_TURNED_OFF,		                        // Выключен
-	DEVICE_TURNED_OFF_PRE_INIT,                     // Выключен: предварительная инициализация (старт; потоки ждут)
-	DEVICE_TURNED_ON_1,		                        // Включен, без индикации(звук, вибро..)Используется для прогрева и авт выкл.
-//    DEVICE_TURNED_SAVE_BATTERY_POWER,             // Включен, Используется для режима сохранения энергии
-//  DEVICE_TURNED_END,
-}DEVICE_TURNED;
-  
-// Определение - main_vector.c. Старт: DEVICE_TURNED_OFF_PRE_INIT;
-// DEVICE_TURNED_ON - в конце Vector_Run_Pre_Init(); DEVICE_TURNED_OFF -
-// обработчик выключения (PLAN этап 6); DEVICE_TURNED_ON_1 - прогрев/авто-выкл.
-extern DEVICE_TURNED device_turn;
-
 //===========================================================================================================================
 //Для статусного байта ошибок, биты ошибок
 enum ST_GA_ERR
@@ -111,15 +91,24 @@ enum ST_GA_ERR
 //Для общего статусного байта ошибок, биты статуса ошибок
 enum ST_COMMON_ERR
 {
-  ST_COMMON_BIT_CRITICAL_LOW_BATTERY,               // бит 2 - Критично низкий заряд аккумулятора(err) +
-  ST_COMMON_BIT_ERR_STS4,                           // бит 3 - Ошибка микросхемы температуры
-  ST_COMMON_BIT_ERR_NBIOT,                          // бит 4 - Ошибка NB Iot
-  ST_COMMON_BIT_ERR_BLE,                            // бит 5 - Ошибка BLE
-  ST_COMMON_BIT_ERR_GPS,                            // бит 6 - Ошибка GPS
-  ST_COMMON_BIT_ERR_GSM,                            // бит 7 - Ошибка GSM
-  ST_COMMON_BIT_ERR_LORA,                           // бит 8 - Ошибка LORA
-  ST_COMMON_BIT_ERR_LCD, 							// бит 9 - Ошибка LCD
-  ST_COMMON_BIT_CRITICAL_BATTERY,					// бит 10 - Критическое состояние батареи +
+  ST_COMMON_BIT_CRITICAL_LOW_BATTERY,               // Критично низкий заряд аккумулятора(err) +
+  ST_COMMON_BIT_ERR_STS4,                           // Ошибка микросхемы температуры
+  ST_COMMON_BIT_ERR_NBIOT,                          // Ошибка NB Iot
+  ST_COMMON_BIT_ERR_BLE,                            // Ошибка BLE
+  ST_COMMON_BIT_ERR_GPS,                            // Ошибка GPS
+  ST_COMMON_BIT_ERR_GSM,                            // Ошибка GSM
+  ST_COMMON_BIT_ERR_LORA,                           // Ошибка LORA
+  ST_COMMON_BIT_ERR_LCD, 							// Ошибка LCD
+  ST_COMMON_BIT_CRITICAL_BATTERY,					// Критическое состояние батареи +
+  ST_COMMON_BIT_SOS,                              // SOS (зеркало ST_LORA_BIT_SOS из ControlLora)
+  ST_COMMON_BIT_EVACUATION,                      // Эвакуация (зеркало ST_LORA_BIT_EVACUATION)
+  ST_COMMON_BIT_NO_GAS,                          // Нет связи с газоанализатором
+  ST_COMMON_BIT_NO_PPE,                          // Нет связи с СИЗ
+  ST_COMMON_BIT_NO_BRACELET,                     // Нет связи с браслетом
+  ST_COMMON_BIT_GA_SENSOR_FAIL,                  // Отказ сенсора ГА (бит 6 ST_GA_ERR любого канала)
+  ST_COMMON_BIT_SOS_GROUP,                       // SOS группы (от сервера, бит SOS_GROUP ControlLora)
+  ST_COMMON_BIT_IMMOBILITY,                      // Неподвижность/отсутствие активности (LIS3DH)
+  ST_COMMON_BIT_GAS_ALARM,                       // Тревога по газу (пороги Avis / сервер)
 };
 //--------------------------------------------------------------------------------------------------------------
 enum ST_COMMON
@@ -133,8 +122,6 @@ enum ST_COMMON
   ST_COMMON_BIT_TURN_ON_GPS,                        // бит 6 - Включение GPS
   ST_COMMON_BIT_TURN_ON_GSM,                        // бит 7 - Включение GSM
   ST_COMMON_BIT_TURN_ON_LORA,                       // бит 8 - Включение LORA
-  ST_COMMON_BIT_SOS,                                // бит 9 - SOS (зеркало ST_LORA_BIT_SOS из ControlLora - «выходной мост» LoRa, п.65)
-  ST_COMMON_BIT_EVACUATION,                         // бит 10 - Эвакуация (зеркало ST_LORA_BIT_EVACUATION)
   ST_COMMON_BIT_TURN_OFF = 31,                      // бит 31 - Прибор выключен(Не ведутся логи в режиме выключения)+
 };
 
@@ -198,11 +185,13 @@ extern volatile uint8_t state_screen;
 #define TIME_RTC_LED_STATE_RUN_PERIOD	(5u)	// период зеленого светодиода, с
 #define TIME_RTC_DISP_FLASHING_CHARGE	(1u)	// период мигания зарядки/ошибок на экране, с (Avis: TIME_RTC_DISP_FLASHING_ERR)
 /* Заставка/прогрев (SCREEN_START): сколько прибор стоит на стартовом экране до
-   перехода в рабочий режим (device_turn = DEVICE_TURNED_ON + SCREEN_MEASURE).
+   перехода в рабочий режим (sys_state.power = DEVICE_TURNED_ON + SCREEN_MEASURE).
    Таймер - TIMER_RTC_WARM, взводит Button_Run_Start() при включении прибора
    (Menu_vector.c), проверяет Menu_Run(). В Avis этой паре соответствовал
    TIME_RTC_WARM из Screen_status_flip/Warm_Screen_statuses.               */
 #define TIME_RTC_START				(6u)
+#define TIME_RTC_DATA_EXCHANGE_END	(30u)	/* 30 сек без байтов -> окончание обмена */
+#define TIME_RTC_SOFT_RESET_PROGRAM	(2u)	/* 2 сек на завершение операций перед сбросом */
 /* Чередование страницы измерений со строкой ошибки (режим MEAS_ERR), с: пока
    error_queue_count != 0, LCD_MeasureScreen() раз в TIME_RTC_DISP_FLASHING_ERR
    секунд показывает вместо текущей страницы ошибку (и обратно). Таймер -
@@ -286,7 +275,7 @@ extern SNS_Dev_Type		Connected_device;
 
 //--------------------------------------------------------------------------------------------------------------
 // Функция перевода вывода дискретности по настройкам (авторская, из Avis
-// Avis_Menu_Functionality.c; сигнатура адаптирована: вместо SNS_CFG_Type* -
+// Menu_vector_Functionality.c; сигнатура адаптирована: вместо SNS_CFG_Type* -
 // слово Setting канала, вместо num1 - селектор MEASURE_SEL_*). Возврат:
 // 1/10/100/1000; 0 = степень вне диапазона (невалидные биты дискретности).
 // ОПРЕДЕЛЕНИЕ - shared_types.c (замечание автора: функции в .h не держим -
@@ -358,7 +347,7 @@ typedef struct//
 	uint32_t            CurrentAddrFile;                                        // журнал: логический счётчик записей
 	uint32_t            BegginAddrFile;                                         // журнал: начало доступного диапазона
 	uint8_t             ArchiveRecording;                                       // 1 = запись архива разрешена
-	uint16_t            Archiveinterval;                                        // (мин<<8)|с - период архива, как в Avis
+	uint16_t            Archiveinterval;                                        // (мин<<8)|с - период архива, стандартный паттерн
 }SNS_Archive_Type;
 
 typedef struct//
@@ -429,6 +418,45 @@ typedef struct//
 }TEMPSENSOR_CALIB;
 extern TEMPSENSOR_CALIB tempsensor_calib;
 //===========================================================================================================================
+/* ==========================================================================
+ * Единое состояние системы (заменяет sys_state.power/sys_state.soft_reset/sys_state.process)
+ * ========================================================================== */
+// Состояние прибора (машина состояний).
+// СТАРТОВОЕ значение - DEVICE_TURNED_OFF_PRE_INIT: ни один поток НЕ входит в
+// рабочий цикл, пока Vector_Run_Pre_Init() не завершится и не выставит
+// DEVICE_TURNED_ON (в Avis эту роль играл sys_state.power_to_freertos).
+// Конкретно это закрывает стартовую гонку сверки календаря RTC (PLAN п.59):
+// receiver (Vector_Options_System) не может записать в календарь working_hours
+// ДО того, как Pre_Init перекрыл его значением RTC_ReadTime().
+typedef enum {
+	DEVICE_TURNED_ON = 0,	             			// Включен
+	DEVICE_TURNED_OFF,		                        // Выключен
+	DEVICE_TURNED_OFF_PRE_INIT,                     // Выключен: предварительная инициализация (старт; потоки ждут)
+	DEVICE_TURNED_ON_1,		                        // Включен, без индикации(звук, вибро..)Используется для прогрева и авт выкл.
+//    DEVICE_TURNED_SAVE_BATTERY_POWER,             // Включен, Используется для режима сохранения энергии
+//  DEVICE_TURNED_END,
+}DEVICE_TURNED;
+
+/* Процесс работы с внешней памятью
+   По нему экран показывает что сейчас идёт: прошивка или архив. */
+typedef enum
+{
+  SYS_PROC_IDLE = 0,      /* ничего не происходит */
+  SYS_PROC_FW,            /* прошивка: загрузка / стирание / применение */
+  SYS_PROC_ARCHIVE        /* архив: логи, конфиги, звуки */
+} sys_process_t;
+
+typedef struct
+{
+  volatile DEVICE_TURNED power;         /* было sys_state.power */
+  volatile sys_process_t process;       /* было sys_state.process */
+  volatile uint8_t       soft_reset;    /* было sys_state.soft_reset */
+  volatile uint8_t       data_exchange; /* 1 = идёт обмен */
+  volatile uint8_t       block_sound;   /* 1 = звук заблокирован */
+  volatile uint8_t       fw_pending;    /* 1 = прошивка ждёт применения */
+} sys_state_t;
+
+extern sys_state_t sys_state;
 
 
 #endif /* __SHARED_TYPES_H */

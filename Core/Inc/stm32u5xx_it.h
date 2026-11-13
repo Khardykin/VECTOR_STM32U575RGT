@@ -32,7 +32,6 @@ extern "C" {
 
 /* Exported types ------------------------------------------------------------*/
 /* USER CODE BEGIN ET */
-extern uint8_t 				flag_end_data_exchange;
 extern uint32_t         	timer_end_data_exchange;
 
 /* timer / countdown_time / countdown_time_rtc и тип Timer_variables
@@ -84,6 +83,7 @@ void USART1_IRQHandler(void);
 void USART2_IRQHandler(void);
 void USART3_IRQHandler(void);
 void UART4_IRQHandler(void);
+void UART5_IRQHandler(void);
 void GPDMA1_Channel8_IRQHandler(void);
 void GPDMA1_Channel9_IRQHandler(void);
 void GPDMA1_Channel10_IRQHandler(void);

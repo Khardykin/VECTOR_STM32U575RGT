@@ -38,6 +38,8 @@ enum {
 	ROLLER_DATATIME,
 	ROLLER_TURN_OFF,
 	ROLLER_SOS,
+	ROLLER_SOS_ON,
+	ROLLER_SOS_OFF,
 	ROLLER_END
 };
 
@@ -63,6 +65,7 @@ enum {
 	MEAS_RSSI,		/* уровень сигнала                                     */
 	MEAS_SAT,		/* количество спутников                                */
 	MEAS_ERR,		/* строка текущей ошибки, панель на весь экран         */
+	MEAS_ST_LORA,	/* статус лора*/
 	MEAS_MODE_END
 };
 

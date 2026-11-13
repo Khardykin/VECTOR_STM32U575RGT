@@ -1134,7 +1134,7 @@ uint8_t test_state_alarm_flag_lora(SNS_CFG *Cfg_struct)
 
         if (current_state == 0) {
             if (TESTBIT(lora_in.chan[chan].setting, BIT_SET_OXYGEN_SENSOR)) {
-                /* Мёртвая зона атмосферного кислорода, как в Avis: 20.85..
+                /* Мёртвая зона атмосферного кислорода, стандартный паттерн: 20.85..
                    20.95 %O2 в единицах отправителя = %O2 × дискретность
                    (вычислена из BASIC-битов Setting, п.65).                */
                 int16_t low  = (int16_t)(20.85f * (float)lora_in.chan[chan].discreteness);
@@ -1442,23 +1442,28 @@ static void Lora_Control_States_Update(str_lora_data_get_t *rx_data, uint32_t po
             (lora.ControlLora & (uint16_t)~allowed_mask) |
             (rx_data->ControlLoraValue & allowed_mask);
 
-        /* ВЫХОДНОЙ МОСТ (автор, п.65): серверные статусы комплекта зеркалим в
-           Config_common.State - меню/звук/индикация/журнал читают штатные
-           ST_COMMON_BIT_*, не зная про внутренности LoRa (симметрично
-           входному мосту Lora_UpdateInputData). RMW State из нескольких
-           потоков - под блокировкой конфига (Sys_Cfg_Lock).               */
+        /* ВЫХОДНОЙ МОСТ (автор, п.65;): SOS/EVACUATION - ТРЕВОГИ,
+           зеркалим в Config_common.StateErr (ST_COMMON_ERR).
+           Индикацию по битам ведёт Alert_vector (status_bits_tick), меню/
+           журнал читают готовые биты. RMW StateErr - под Sys_Cfg_Lock.     */
         Sys_Cfg_Lock();
         if (TESTBIT(lora.ControlLora, ST_LORA_BIT_SOS)) {
-            SET_STATUS_COMMON_BIT(ST_COMMON_BIT_SOS);
+            SET_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_SOS);
         }
         else {
-            CLEAR_STATUS_COMMON_BIT(ST_COMMON_BIT_SOS);
+            CLEAR_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_SOS);
+        }
+        if (TESTBIT(lora.ControlLora, ST_LORA_BIT_SOS_GROUP)) {
+            SET_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_SOS_GROUP);
+        }
+        else {
+            CLEAR_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_SOS_GROUP);
         }
         if (TESTBIT(lora.ControlLora, ST_LORA_BIT_EVACUATION)) {
-            SET_STATUS_COMMON_BIT(ST_COMMON_BIT_EVACUATION);
+            SET_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_EVACUATION);
         }
         else {
-            CLEAR_STATUS_COMMON_BIT(ST_COMMON_BIT_EVACUATION);
+            CLEAR_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_EVACUATION);
         }
         Sys_Cfg_Unlock();
     }
@@ -1504,7 +1509,7 @@ static void Lora_Control_States_Update(str_lora_data_get_t *rx_data, uint32_t po
            (Working_data.working_hours; в Avis поле жило в Config_common).
            Offset ВЫЧИТАЕМ: в протоколе/журнале время = offset + working_hours.
            Календарь RTC подхватит wh штатная секундная сверка
-           (Vector_Options_System) - приёмник device_turn-гейта (PLAN п.59). */
+           (Vector_Options_System) - приёмник sys_state.power-гейта (PLAN п.59). */
         Sys_Cfg_Lock();
         Sns_Cfg_struct.Working_data.working_hours =
             rx_data->UnixTime - Sns_Cfg_struct.Working_data.working_hours_offset;

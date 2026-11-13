@@ -10,7 +10,7 @@
  * записей; запись 16 Б c маркером формата v2 в поле pad - записи прежней
  * прошивки игнорируются, «миграции нет», §2/§8.10: первый старт v2
  * переинициализирует кольцо) + Init_Build_Type()/current_build_type
- * (бренд прибора, последняя страница внутренней flash - как в Avis;
+ * (бренд прибора, последняя страница внутренней flash - стандартный паттерн;
  * закрывает висячую ссылку TFT_indicator.c и нужна имени BLE-модуля).
  */
 /* Инклуды проекта - В ОДНОМ МЕСТЕ (агрегатор main_vector.h): HAL/SNS_CFG/
@@ -34,9 +34,6 @@
           }									\
         }
 
-uint8_t SaveConfig = 0;                 // Сохранение конфигурации
-uint8_t	SaveConfigDefault = 0;          // Сохранение заводской конфигурации
-uint8_t	ReadConfigDefault = 0;		// Чтение заводской конфигурации
 /* SaveEvent/TypeLogEvent (однослотовое отложенное событие прежней схемы)
    УДАЛЕНЫ: журнал v2 работает через RAM-очередь log_post()/log_flush()
    (LOG_FORMAT.md §6) - снимок на момент события, всплески не теряются.  */
@@ -106,11 +103,11 @@ void Init_Build_Type(void)
 						 ? v : (uint16_t)MIRAX;
 }
 
-// Сканирование страницы указателей (аналог ReadCurrentAddrFile из Avis):
+// Сканирование страницы указателей (сканирование страницы указателей):
 // ищет свежую запись (max seq с валидным CRC), определяет позицию следующей
 // записи. apply=1 - перенести cur/beg в pSnsCfg->Config_archive (вызывается
 // после успешного чтения конфига; при DefaultConfig - только скан позиции,
-// как в Avis, где ReadCurrentAddrFile в else-ветке закомментирован).
+// стандартный паттерн, где ReadCurrentAddrFile в else-ветке закомментирован).
 // КОНТЕКСТ: Measure Task (Vector_Run_Pre_Init, один раз).
 // Возврат: 1 = валидная запись найдена, 0 = страница пуста/побита, -1 = шина.
 int log_ptr_load(SNS_CFG *pSnsCfg, uint8_t apply)
@@ -172,7 +169,7 @@ int log_ptr_load(SNS_CFG *pSnsCfg, uint8_t apply)
 #endif
 }
 
-// Сохранение указателей архива (аналог SaveCurrentAddrFile из Avis) - ОДИН
+// Сохранение указателей архива (сохранение указателей кольца) - ОДИН
 // РАЗ НА ПАЧКУ записей журнала (из log_flush, §6: износ страницы указателей
 // не зависит от частоты записей). Страница заполнилась -> стирание (только в
 // "окне тишины": EXT_BUSY = звук/шина, сохранение повторится со следующей
@@ -429,7 +426,7 @@ static void log_build(EVENT_LOG *r, TYPE_LOG t, const SNS_CFG *cfg)
 		p.battery_mv  = sensors_status.battery_charge_volt;
 		p.aqi         = 0u;		// задел (§9): датчика качества воздуха нет
 		p.temperature = (int16_t)sensors_status.Temperature;					// °C×100
-		p.humidity    = (uint16_t)(sensors_status.Humidity * 100.0f / 1024.0f);	// %×1024 -> %×100
+		p.humidity    = (uint16_t)sensors_status.Humidity;						// %×1024 -> %×100
 		p.pressure    = (uint16_t)sensors_status.Pressure;						// гПа×10
 		p.motion      = log_motion_byte();
 		memcpy(r->Pl, &p, sizeof p);

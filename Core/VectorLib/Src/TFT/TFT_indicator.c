@@ -24,6 +24,7 @@ uint32_t color_background[3] = {0x215CA2, 0xFFFFFF}; // синий белый
 uint32_t color_text[3] = {0xFFFFFF, 0x000000}; // белый черный
 //------------------------------------------------------------------------------
 #define INFO_LINE_HEIGHT            (25)
+#define MENU_LINE_HEIGHT            (36)   /* проектная высота строки меню, ui_ScreenMenu.c */
 #define LCD_BATTERY_CHARGE_HOLD_MS  (1500u)
 #define MEAS_VALUE_SZ               (16u)
 #define MEAS_NAME_SZ                (48u)
@@ -49,7 +50,7 @@ typedef struct {
 	void (*init_func)(void);
 } screen_map_t;
 
-static const screen_map_t scr_map[8] = {
+static const screen_map_t scr_map[] = {
 	{SCREEN_START,  		&ui_ScreenStart,	ui_ScreenStart_screen_init},
 	{SCREEN_MEASURE,		&ui_ScreenMeasurements,      ui_ScreenMeasurements_screen_init},
 	{SCREEN_MENU,			&ui_ScreenMenu,		ui_ScreenMenu_screen_init},
@@ -58,6 +59,8 @@ static const screen_map_t scr_map[8] = {
 	{SCREEN_CONNECT_DEVICE, &ui_ScreenMenu,		ui_ScreenMenu_screen_init},
 	{SCREEN_VOICE_MESSAGE,  &ui_ScreenMenu,     ui_ScreenMenu_screen_init},
 	{SCREEN_TEXT_MESSAGE,   &ui_ScreenMenu,     ui_ScreenMenu_screen_init},
+	{SCREEN_COUNTDOWN_SHUTDOWN, &ui_ScreenStart, ui_ScreenHeadMain_screen_init},
+	{SCREEN_COUNTDOWN_SOS,      &ui_ScreenStart, ui_ScreenHeadMain_screen_init},
 };
 
 //------------------------------------------------------------------------------
@@ -90,6 +93,8 @@ static const char* const text_labels[ROLLER_END] = {
     [ROLLER_DATATIME]  			= "Дата и время",
 	[ROLLER_TURN_OFF]     		= "Выключение",
 	[ROLLER_SOS]      			= "SOS",
+	[ROLLER_SOS_ON]   			= "SOS ON",
+	[ROLLER_SOS_OFF]  			= "SOS OFF",
 };
 
 const char * env_labels[2][3] = {
@@ -231,6 +236,12 @@ static const meas_layout_t meas_layout[MEAS_MODE_END] = {
 		.full_width = 1, .name_visible = 1,
 		.name_x = 0, .name_y = 15, .name_align = LV_ALIGN_TOP_MID,
 		.val_font = &ui_font_number85, .name_font = &ui_font_number21, .units_font = &ui_font_number21,
+		.name_line = 1, .img_src = NULL
+	},
+	[MEAS_ST_LORA] = {
+		.full_width = 1, .val_visible = 1,
+		.val_x = 0, .val_y = 30, .val_align = LV_ALIGN_CENTER,
+		.val_font = &ui_font_number36, .name_font = &ui_font_number21, .units_font = &ui_font_number21,
 		.name_line = 1, .img_src = NULL
 	},
 };
@@ -451,7 +462,9 @@ static void ui_update_input_panel_head_enter(const char * text, int8_t rank, int
     ui_menu_item_set_focus(ui_LabelBack, ui_LabelBack, back_st, false);
 
     // 4. Глобальные настройки панели
-    ui_set_label_text(ui_LabelHeadEnter, _(text_labels[enter])); // или ваш источник текста
+    ui_set_label_text(ui_LabelHeadEnter, _(text_labels[enter]));
+    ui_set_obj_hidden(ui_LabelOk,   false);
+    ui_set_obj_hidden(ui_LabelBack, false);
 
     ui_next_state.head_enter = false;
 }
@@ -1013,15 +1026,12 @@ uint16_t LCD_Fill_Template(SNS_CFG *pSnsCfg)
 	bool screen_was_changed = false;
 	uint8_t current_state = IS_STATE_SCREEN();
 
-#if (CONFIG_LIS3DH)
-    if (lis3dh_orientation_changed()) {  // Ориентация изменилась?
-    	state_rotation = lis3dh_get_rotation_state();
-    }
-#endif
-	if(state_rotation != state_rotation_old){
-		TFT_Rotation(state_rotation);
-		state_rotation_old = state_rotation;
+
+#if (CONFIG_TYPE_LCD_TFT && VECTOR_SCREEN_ROTATION)
+	if (sensors_rotation_changed() != 0u){
+		TFT_Rotation(sensors_status.Screen_rotation);   /* из sensors_status */
 	}
+#endif
 
 	LCD_Image_SET(0);
 
@@ -1136,7 +1146,7 @@ void ui_apply_visibility(void)
 // ЗАДЕЛ: в Avis иконка мигала до готовности модуля - SET_LORA(
 // state_flashing_system) при get_state_start_flag_lora() == 0; у нас флагов
 // готовности модулей пока нет, поэтому мигание не делаем (при появлении -
-// параметр state_flashing и else-ветки по образцу Avis DisplayIndication).
+// параметр state_flashing и else-ветки стандартная практика DisplayIndication).
 // КОНТЕКСТ: поток LVGL Task (Menu_Draw, ПОСЛЕ LCD_Fill_Template - его
 // LCD_Image_SET(0) гасит все иконки, и ДО ui_apply_visibility).
 //===========================================================================================================================
@@ -1183,6 +1193,14 @@ void LCD_Menu(uint8_t num)
            гасим (в дизайне там плейсхолдер "21.01.2014").                  */
         ui_set_obj_hidden(panels[i], false);
         ui_set_obj_hidden(labelsRight[i], true);
+        /* INFO растягивает Panel0 под список (строки × INFO_LINE_HEIGHT) -
+           возвращаем проектную высоту строки меню (36 px, ui_ScreenMenu.c),
+           иначе после INFO первая строка меню остаётся высокой. Геттер
+           СТИЛЯ, а не coords: он свежий сразу после set (см. panel_w).   */
+        if (lv_obj_get_style_height(panels[i], LV_PART_MAIN) != MENU_LINE_HEIGHT)
+        {
+            lv_obj_set_height(panels[i], MENU_LINE_HEIGHT);
+        }
     }
 }
 
@@ -1202,8 +1220,60 @@ void LCD_SubMenu_Single(uint8_t num, uint16_t roller)
     ui_set_obj_hidden(ui_Panel0, false);
 	//-------------------------------
 }
-
 //===========================================================================================================================
+// Формат среды для INFO-меню (LCD_SubMenuInfo): ОДИН ЗНАК после точки + единицы.
+// Экран измерений (meas_fill) остаётся на ЦЕЛЫХ - требования разные, поэтому
+// хелпер INFO отдельный и на meas_fill не влияет.
+// Данные уже в физических единицах - активен double-путь драйвера Bosch
+// (BME280_DOUBLE_ENABLE в bme280_defs.h), comp_data = °C / %RH / Па.
+// На экран INFO: "25.1 °C", "46.3 %", "101.3 кПа"; датчик не ответил - "--".
+// КОНТЕКСТ: поток LVGL Task.
+//===========================================================================================================================
+/* Индексы величин для info_fmt_env() - порядок как в env_labels: T, H, P. */
+#define INFO_ENV_TEMP               (0u)
+#define INFO_ENV_HUM                (1u)
+#define INFO_ENV_PRESS              (2u)
+
+static int32_t info_round(float v)
+{
+	return (int32_t)((v >= 0.0f) ? (v + 0.5f) : (v - 0.5f));
+}
+
+/* Одна функция на все три величины INFO: значение ×10 -> "целые.десятые"
+   плюс единицы. Данные уже в физических единицах (double-путь BME280):
+   Temperature - °C, Humidity - %, Pressure - кПа.
+   Датчик не ответил (Sensors_ok & SENSORS_OK_BME) - MEAS_NO_DATA.
+   num[24] и точности %.7s/%.8s - чтобы snprintf был заведомо по размеру
+   (реальные диапазоны драйвера: -40..85 °C, 0..100 %, 30..110 кПа).      */
+static void info_fmt_env(char *buf, uint32_t sz, uint8_t kind)
+{
+	float       v;
+	const char *unit;
+	char        num[24];
+	int32_t     v10;
+	uint32_t    u;
+
+	if ((sensors_status.Sensors_ok & SENSORS_OK_BME) == 0u)
+	{
+		snprintf(buf, sz, "%s", MEAS_NO_DATA);
+		return;
+	}
+
+	switch (kind)
+	{
+	case INFO_ENV_HUM:   v = sensors_status.Humidity;    unit = "%";      break;
+	case INFO_ENV_PRESS: v = sensors_status.Pressure;    unit = _("кПа"); break;
+	default:             v = sensors_status.Temperature; unit = "°C";     break;
+	}
+
+	v10 = info_round(v * 10.0f);
+	u   = (uint32_t)((v10 < 0) ? -v10 : v10);
+	if (u > 9999u) { u = 9999u; }          /* максимум "999.9" */
+	snprintf(num, sizeof(num), "%s%u.%u", (v10 < 0) ? "-" : "",
+			 (unsigned)(u / 10u), (unsigned)(u % 10u));
+	snprintf(buf, sz, "%.7s %.8s", num, unit);
+}
+
 void LCD_SubMenuInfo(SNS_CFG *pSnsCfg, uint8_t num)
 {
     uint8_t current_page = num;
@@ -1220,9 +1290,9 @@ void LCD_SubMenuInfo(SNS_CFG *pSnsCfg, uint8_t num)
     static char str_sn_dev[24];
     static char str_hw[12], str_fw[12];
     static char str_sys_err_buf[64];
-    static char env_temp_str[15];
-    static char env_press_str[15];
-    static char env_hum_str[15];
+    static char env_temp_str[24];
+    static char env_press_str[24];
+    static char env_hum_str[24];
 
     // Массивы указателей
     const char * labels[60];
@@ -1294,24 +1364,19 @@ void LCD_SubMenuInfo(SNS_CFG *pSnsCfg, uint8_t num)
         }
     }
 
-    // --- 5.1. Температура, давление и влажность ---
-    /* Единицы sensors_status (BME280 int32-драйвер, см. main_vector.h):
-       Temperature = °C×100, Humidity = %×1024, Pressure = гПа×10.
-       На экран - целые: °C, % и мм рт.ст. (гПа×10 × 0.0750062 = mmHg,
-       10132 -> 760). Раньше значения печатались сырыми (×100/×1024).     */
-    snprintf(env_temp_str, sizeof(env_temp_str), "%d °С",
-             (int)(sensors_status.Temperature / 100.0f));
+    // --- 5.1. Температура, влажность и давление ---
+    /* INFO: ОДИН знак после точки + единицы - одна функция info_fmt_env().
+       Экран измерений (meas_fill) остаётся на целых, это разные требования.
+       Данные уже в физических единицах (double-путь драйвера BME280):
+       Temperature - °C, Humidity - %, Pressure - кПа.                      */
+    info_fmt_env(env_temp_str,  sizeof(env_temp_str),  INFO_ENV_TEMP);
     labels[total_count] = env_labels[APPLANG][0]; values[total_count++] = env_temp_str;
 
-
-    snprintf(env_press_str, sizeof(env_press_str), "%d mmHg",
-             (int)(sensors_status.Pressure * 0.0750062f + 0.5f));
-    labels[total_count] = env_labels[APPLANG][1]; values[total_count++] = env_press_str;
-
-
-    snprintf(env_hum_str, sizeof(env_hum_str), "%d %%",
-             (int)(sensors_status.Humidity / 1024.0f));
+    info_fmt_env(env_hum_str,   sizeof(env_hum_str),   INFO_ENV_HUM);
     labels[total_count] = env_labels[APPLANG][2]; values[total_count++] = env_hum_str;
+
+    info_fmt_env(env_press_str, sizeof(env_press_str), INFO_ENV_PRESS);
+    labels[total_count] = env_labels[APPLANG][1]; values[total_count++] = env_press_str;
 
     // --- 6. Расчет страниц ---
 #if (CONFIG_MODEL_LCD == 0)
@@ -1345,14 +1410,33 @@ void LCD_SubMenuInfo(SNS_CFG *pSnsCfg, uint8_t num)
        LabelRight1 созданы скрытыми - показываем; неиспользуемые на этой
        странице строки меню Panel2/Panel3 гасим (заголовок Panel0 показывает
        LCD_SubMenu_Single, лейблы - LCD_Fill_Info_Page).                    */
-    ui_set_obj_hidden(ui_Panel1, false);
+    ui_set_obj_hidden(ui_Panel0, false);
+    ui_set_obj_hidden(ui_Panel1, true);
     ui_set_obj_hidden(ui_Panel2, true);
     ui_set_obj_hidden(ui_Panel3, true);
-    ui_set_obj_align(ui_LabelLeft1, LV_ALIGN_TOP_LEFT);
-    ui_set_obj_align(ui_LabelRight1, LV_ALIGN_TOP_RIGHT);
-    lv_obj_set_height(ui_Panel1, (int32_t)count_on_page * INFO_LINE_HEIGHT);
+    ui_set_obj_align(ui_LabelLeft0, LV_ALIGN_TOP_LEFT);
+    ui_set_obj_align(ui_LabelRight0, LV_ALIGN_TOP_RIGHT);
+    lv_obj_set_height(ui_Panel0, (int32_t)count_on_page * INFO_LINE_HEIGHT);
 
-    LCD_Fill_Info_Page(ui_LabelLeft1, ui_LabelRight1, labels, values, start_idx, count_on_page);
+    /* INFO переиспользует панели меню (Panel0..3): LCD_Menu/LCD_SubMenuSetting
+       красят их под выбранный пункт (синий градиент + белый текст) и запоминают
+       состояние в LV_STATE_CHECKED/USER_1. Здесь выбора нет - возвращаем всем
+       панелям НЕподсвеченный вид (белый фон, чёрный текст), иначе строки INFO
+       наследуют подсветку меню. Правые лейблы (значения) set_focus не красит -
+       им цвет ставим отдельно. Вызов «умный»: при неизменном состоянии выходит
+       сразу, поэтому лишней инвалидации LVGL каждые 100 мс нет.             */
+    {
+        lv_obj_t *info_panels[] = {ui_Panel0, ui_Panel1, ui_Panel2, ui_Panel3};
+        lv_obj_t *info_left[]   = {ui_LabelLeft0, ui_LabelLeft1, ui_LabelLeft2, ui_LabelLeft3};
+        lv_obj_t *info_right[]  = {ui_LabelRight0, ui_LabelRight1, ui_LabelRight2, ui_LabelRight3};
+        for (uint8_t i = 0u; i < 4u; i++)
+        {
+            ui_menu_item_set_focus(info_left[i], info_panels[i], false, false);
+            ui_set_obj_text_color(info_right[i], lv_color_hex(color_text[1]), LV_PART_MAIN);
+        }
+    }
+
+    LCD_Fill_Info_Page(ui_LabelLeft0, ui_LabelRight0, labels, values, start_idx, count_on_page);
 }
 
 //===========================================================================================================================
@@ -1586,6 +1670,25 @@ void LCD_Measure(uint8_t panel, uint8_t mode, const char *value, const char *nam
 //   RSSI LoRa-модуля (CONFIG_LORA); правка - только в case MEAS_RSSI ниже.
 // Когда источник появится - правится ТОЛЬКО этот switch.
 //===========================================================================================================================
+//===========================================================================================================================
+// Текущий статус LoRa для MEAS_ST_LORA: какой именно бит ControlLora активен.
+// Приоритет (стандартный паттерн Indication): Эвакуация > SOS > SOS группы > Группа назад > Зона > Группа.
+// NULL = активного статуса нет. КОНТЕКСТ: поток LVGL Task.
+//===========================================================================================================================
+static const char *LCD_LoraStatusText(void)
+{
+#if CONFIG_LORA
+  uint16_t c = Lora_GetControlLora();
+  if (TESTBIT(c, ST_LORA_BIT_EVACUATION)) { return _("Эвакуация"); }
+  if (TESTBIT(c, ST_LORA_BIT_SOS))        { return _("SOS"); }
+  if (TESTBIT(c, ST_LORA_BIT_SOS_GROUP))  { return _("SOS группа"); }
+  if (TESTBIT(c, ST_LORA_BIT_BACK_GROUP)) { return _("Группа назад"); }
+  if (TESTBIT(c, ST_LORA_BIT_ZONE))       { return _("Зона"); }
+  if (TESTBIT(c, ST_LORA_BIT_GROUP))      { return _("Группа"); }
+#endif
+  return NULL;
+}
+
 static void meas_fill(uint8_t mode, char *value, char *name, char *units)
 {
 	value[0] = '\0';
@@ -1598,7 +1701,7 @@ static void meas_fill(uint8_t mode, char *value, char *name, char *units)
 		/* °C×100 -> ×10: один знак после точки (решение автора) */
 		if ((sensors_status.Sensors_ok & SENSORS_OK_BME) != 0u)
 		{
-			meas_fmt_x10(value, MEAS_VALUE_SZ, meas_f2i(sensors_status.Temperature));
+			meas_fmt_int(value, MEAS_VALUE_SZ, meas_f2i(sensors_status.Temperature));
 		}
 		else { snprintf(value, MEAS_VALUE_SZ, "%s", MEAS_NO_DATA); }
 		snprintf(name,  MEAS_NAME_SZ,  "%s", "T");
@@ -1620,7 +1723,7 @@ static void meas_fill(uint8_t mode, char *value, char *name, char *units)
 		/* гПа×10 = кПа×100 -> ×10: "101.3" (единицы кПа, решение автора) */
 		if ((sensors_status.Sensors_ok & SENSORS_OK_BME) != 0u)
 		{
-			meas_fmt_x10(value, MEAS_VALUE_SZ, meas_f2i(sensors_status.Pressure));
+			meas_fmt_int(value, MEAS_VALUE_SZ, meas_f2i(sensors_status.Pressure));
 		}
 		else { snprintf(value, MEAS_VALUE_SZ, "%s", MEAS_NO_DATA); }
 		/* Подписи T/H/P, «°C», «%», «AQI», «RSSI:» - международные, в таблицы
@@ -1709,6 +1812,13 @@ static void meas_fill(uint8_t mode, char *value, char *name, char *units)
 		   появится вместе с CONFIG_LORA. */
 		break;
 
+	case MEAS_ST_LORA:
+	{
+		const char *st = LCD_LoraStatusText();
+		snprintf(value, MEAS_VALUE_SZ, "%s", (st != NULL) ? st : MEAS_NO_DATA);
+		break;
+	}
+
 	default:   /* MEAS_DEFAULT / MEAS_NONE: тексты не трогаем */
 		break;
 	}
@@ -1773,6 +1883,40 @@ void LCD_MeasureScreen(uint8_t num)
 //		return;
 //	}
 
+	/* ЧЕРЕДОВАНИЕ «страница / статус LoRa» (только главный экран): пока есть
+	   активный статус LoRa, раз в TIME_RTC_DISP_FLASHING_ERR (3 с) меняем фазу:
+	   половина времени - обычная страница, половина - MEAS_ST_LORA на весь
+	   контейнер. Номер страницы не меняется; статус исчез - показ страницы. */
+	{
+		static uint8_t meas_lora_phase = 0u;
+		const char *lora_st = LCD_LoraStatusText();
+		if (lora_st == NULL)
+		{
+			meas_lora_phase = 0u;
+			RESET_TIMER_RTC(TIMER_RTC_DISP_FLASHING_ERR);
+		}
+		else if (TEST_TIMER_RTC(TIMER_RTC_DISP_FLASHING_ERR) != 0)
+		{
+			meas_lora_phase = (uint8_t)!meas_lora_phase;
+			START_TIMER_RTC(TIMER_RTC_DISP_FLASHING_ERR, TIME_RTC_DISP_FLASHING_ERR);
+		}
+		else if (TEST_TIMER_RUN_RTC(TIMER_RTC_DISP_FLASHING_ERR) == 0u)
+		{
+			START_TIMER_RTC(TIMER_RTC_DISP_FLASHING_ERR, TIME_RTC_DISP_FLASHING_ERR);
+		}
+		if (meas_lora_phase != 0u)
+		{
+			meas_fill((uint8_t)MEAS_ST_LORA, value[0], name[0], units[0]);
+			LCD_Measure(0u, (uint8_t)MEAS_ST_LORA, value[0], name[0], units[0]);
+			LCD_Measure(1u, (uint8_t)MEAS_NONE, NULL, NULL, NULL);
+			ui_menu_item_set_focus(NULL, ui_PanelMeasure,  false, false);
+			ui_menu_item_set_focus(NULL, ui_PanelMeasure1, false, false);
+			ui_menu_item_set_recolor(ui_ImageMeas,  false);
+			ui_menu_item_set_recolor(ui_ImageMeas1, false);
+			return;
+		}
+	}
+
 	for (i = 0u; i < 2u; i++)
 	{
 		uint8_t mode = meas_pages[page][i];
@@ -1801,7 +1945,7 @@ void LCD_MeasureScreen(uint8_t num)
    state_flashing - фаза, инвертируемая раз в секунду (Menu_Draw,
                     TIMER_RTC_DISP_FLASHING_CHARGE): на каждой инверсии
                     «зарядка» добавляет сегмент +10% и гонит его до 100.
-   Зарядка = ST_COMMON_BIT_BAT_CHARGE (ставит машина батареи Avis_Battery_System);
+   Зарядка = ST_COMMON_BIT_BAT_CHARGE (ставит машина батареи Battery_System);
    после выдергивания провода анимация держится ещё LCD_BATTERY_CHARGE_HOLD_MS.
    ВРЕМЯ: тик RTOS проекта VTICK_MS() (vector_tick.h, ThreadX 10 мс) - портовские
    TickType_t/xTaskGetTickCount()/pdMS_TO_TICKS() из Avis здесь не существуют. */
@@ -1987,6 +2131,8 @@ void LCD_CountdownSetTimer(uint32_t data, uint16_t roller)
 	//-------------------------------
 	ui_set_label_text(ui_LabelHeadEnter, _(text_labels[roller]));
 	ui_set_label_text(ui_LabelSetEnter, (const char*)str_lcd);
+    ui_set_obj_hidden(ui_LabelOk,   true);
+    ui_set_obj_hidden(ui_LabelBack, true);
 	memset(str_lcd, 0, sizeof(str_lcd));
 	//-------------------------------
 	ui_next_state.head_enter = false;
@@ -1996,7 +2142,8 @@ void LCD_CountdownSetTimer(uint32_t data, uint16_t roller)
 //===========================================================================================================================
 void LCD_CountdownToSOS(uint32_t data, uint32_t state)
 {
-	LCD_CountdownSetTimer(data, ROLLER_SOS);
+	uint32_t sec = (data + 999u) / 1000u;   /* остаток мс -> секунды */
+	LCD_CountdownSetTimer(sec, (state != 0u) ? ROLLER_SOS_ON : ROLLER_SOS_OFF);
 }
 
 //===========================================================================================================================

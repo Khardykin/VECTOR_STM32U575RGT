@@ -235,9 +235,11 @@ int32_t lis3dh_update_all(void)
     // 1b. Падение: забираем латч INT2 (чтение INT2_SRC сбрасывает флаг IA)
     {
         uint8_t src2 = 0;
-        if (lis3dh_read_reg(&dev_ctx, LIS3DH_INT2_SRC, &src2, 1) == 0 && (src2 & 0x40U)) {
-            fall_cache.count++;
-            fall_cache.pending = true;
+        if (lis3dh_read_reg(&dev_ctx, LIS3DH_INT2_SRC, &src2, 1) == 0) {
+        	if(src2 & 0x40U){
+				fall_cache.count++;
+				fall_cache.pending = true;
+        	}
         }
     }
 #endif
@@ -291,8 +293,8 @@ uint8_t lis3dh_get_rotation_state(void)
 {
     static uint8_t last_state = 0;
     switch (orient_cache.current) {
-        case LIS3DH_ORIENT_X_UP:   last_state = 2; return 2;  // На кармане
-        case LIS3DH_ORIENT_X_DOWN: last_state = 0; return 0;  // Наклонили к себе
+        case LIS3DH_ORIENT_X_UP:   last_state = 1; return 1;  // На кармане
+        case LIS3DH_ORIENT_X_DOWN: last_state = 3; return 3;  // Наклонили к себе
         default: return last_state;  // Переходные состояния — не дёргаем экран
     }
 }
