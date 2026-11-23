@@ -128,6 +128,9 @@ void audio_demo_key_handler(uint16_t GPIO_Pin)
   demo_last_ms[key] = now;
   demo_status.cnt_pressed++;
 
+  /* Квитирование звука по кнопке перенесено в decode_button (Menu_vector.c):
+     демо-путь не должен трогать общий бит State. */
+
   if (GPIO_Pin == BUTTON_1_Pin)
   {
     /* BUTTON1: перебор ВСЕХ звуков образа по кругу - 0, 1, 2, 3, 4, снова 0.

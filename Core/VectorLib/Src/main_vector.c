@@ -441,7 +441,7 @@ void Sys_Cfg_Lock(void)
 {
   if ((cfg_mtx_ok != 0u) && (tx_thread_identify() != (TX_THREAD *)0))
   {
-    (void)tx_mutex_get(&cfg_mtx, TX_WAIT_FOREVER);
+    (void)tx_mutex_get(&cfg_mtx, 50);
   }
 }
 
@@ -876,6 +876,11 @@ void Vector_Run_Pre_Init(void)
      порог детектора движения (Immobility_Ths_mg). Дальше реестр крутит
      Alert_Tick() (100 мс) в measure_task_function, а движок -
      Alert_IndicationTick() (~10 мс) в lvgl_task_function.                    */
+  /* Блокировка звука: в конфиге бит State мог «залипнуть» с прошлого
+     выключения/обмена. Гасим все источники ДО запуска индикации, иначе
+     первый же статус прозвучит в тишину.                                   */
+  audio_sound_block_reset();
+
   Alert_Init();
 
 #if (CONFIG_TYPE_LCD_TFT != 0) && VECTOR_LCD_USE_LVGL
@@ -1114,19 +1119,11 @@ void Vector_Options_System(void)
 		}
 	}
 	//----------------------------------------------------------------------------
-	/* Стирание/перезапись бутлоадера (аналог if(FlashErase) в Vector_Options_System).
-	   Выполняется здесь: стирание страницы того же банка останавливает CPU
-	   на единицы мс - звук к этому моменту уже заблокирован режимом обмена. */
-	if(cmd_state.erase_mode){
-		uint16_t mode = cmd_state.erase_mode;
-		cmd_state.erase_mode = 0;
-		if(mode == 2u){
-			(void)boot_flash_restore();
-		}
-		else{
-			(void)boot_flash_erase();
-		}
-	}
+	/* Стирание бутлоадера выполняется ТОЛЬКО в Command_vector_ExecutePendingActions
+	   (Measure Task) по флагу erase_req + target CV_TGT_BOOT: там есть проверка
+	   boot_flash_allowed(), маппинг rc -> flash_status и единая точка входа.
+	   Дубль здесь убран: он не проверял защиту области и молча глотал ошибку
+	   через (void), а при слинковке с 0x08000000 пытался бы стирать сам себя. */
 	if(timer.flag_start_work_bat_sys){
 		timer.flag_start_work_bat_sys = 0;
 		if(RTC_ReadTime() != Sns_Cfg_struct.Working_data.working_hours){
@@ -1141,9 +1138,13 @@ void Vector_Options_System(void)
 	if(TEST_TIMER_RTC(TIMER_RTC_DATA_EXCHANGE_END)){
 		RESET_TIMER_RTC(TIMER_RTC_DATA_EXCHANGE_END);
 		CLEAR_STATUS_COMMON_BIT(ST_COMMON_BIT_DATA_EXCHANGE);
-		CLEAR_STATUS_COMMON_BIT(ST_COMMON_BIT_BLOCK_SOUND);
+		/* Обмен закончился - снимаем блокировку звука целиком (ручную 0x0058
+		   и кнопочную): автоматического источника больше нет, это страховка
+		   от «залипшего» бита, если мастер не снял его сам. */
+		audio_sound_block_reset();
 		sys_state.process = SYS_PROC_IDLE;
 	}
+
 #endif
 }
 
