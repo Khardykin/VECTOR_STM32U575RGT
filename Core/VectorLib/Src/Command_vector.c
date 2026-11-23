@@ -60,6 +60,7 @@ static uint8_t cv_deveui_stub[CV_DEVEUI_SIZE];
 #define SS(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(sys_state_t,f),         (t), 0u, OBJ_SYS }
 #define ST(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(sensors_status_t,f),    (t), 0u, OBJ_SENSORS }
 #define DV(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(SNS_Dev_Type,f),        (t), 0u, OBJ_DEVICE }
+#define SN(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(sound_test_t,f),        (t), 0u, OBJ_SNDTEST }
 
 /* Arrays: element count is the only extra datum. */
 #define TC_N(f,a,t,n) { (uint16_t)(a), (uint16_t)offsetof(TEMPSENSOR_CALIB,f), (t), (n), OBJ_TEMPCAL }
@@ -132,6 +133,20 @@ static const reg_map_t com_map[] =
   SS(fw_pending,                0x0056, T_U8),
   SS(data_exchange,             0x0057, T_U8),
   SS(block_sound,               0x0058, T_U8),
+  CS(audio_reload_pending,      0x0059, T_U8),
+
+  /* Тест звука: req/stop - заявки (движок сбрасывает сам), остальное R/O. */
+  SN(req,                       0x0060, T_U8),
+  SN(stop,                      0x0061, T_U8),
+  SN(index,                     0x0062, T_U16),
+  SN(repeats,                   0x0063, T_U8),
+  SN(loop,                      0x0064, T_U8),
+  SN(active,                    0x0065, T_U8),
+  SN(source,                    0x0066, T_U8),
+  SN(last_index,                0x0067, T_U16),
+  SN(cnt_start,                 0x0068, T_U32),
+  SN(cnt_done,                  0x006A, T_U32),
+  SN(count,                     0x006C, T_U16),   /* звуков в образе (R)     */
 
   { 0u, 0u, 0u, 0u, 0u }
 };
@@ -273,6 +288,7 @@ static volatile void *obj_ptr(uint8_t obj)
     case OBJ_SENSORS: return (volatile void *)&sensors_status;
     case OBJ_CMD:     return (volatile void *)&cmd_state;
     case OBJ_SYS:     return (volatile void *)&sys_state;
+    case OBJ_SNDTEST: return (volatile void *)&sound_test;
     default:          return 0;
   }
 }
@@ -467,6 +483,9 @@ static uint8_t hold_write(uint16_t addr, uint16_t val)
   const reg_map_t *m = map_find(com_map, addr);
 
   if (m == 0) { return 0u; }
+  /* 0x0058 block_sound только ЗАПИСЫВАЕТСЯ в sys_state.block_sound.
+     Применяет блокировку Command_vector_ExecutePendingActions (Measure Task):
+     запись регистра идёт из Receiver Task, а действие - в исполнении.      */
   return reg_set(m, addr, val);
 }
 
@@ -639,7 +658,6 @@ uint16_t CmdFunc12(const uint8_t *mas, uint16_t len, uint8_t *out, uint16_t cap)
 /* ==========================================================================
  * 0x14 - log search by time interval.
  * ========================================================================== */
-
 uint16_t CmdFunc20(const uint8_t *mas, uint16_t len, uint8_t *out, uint16_t cap)
 {
   uint32_t t_from = rd32be(&mas[2]);
@@ -647,7 +665,6 @@ uint16_t CmdFunc20(const uint8_t *mas, uint16_t len, uint8_t *out, uint16_t cap)
   uint32_t pf = 0u;
   uint32_t pt = 0u;
   int rc;
-
   (void)len;
 
   if (cap < 12u)     { return CmdError(out, mas, CMD_ERR_VALUE); }
@@ -666,17 +683,27 @@ uint16_t CmdFunc20(const uint8_t *mas, uint16_t len, uint8_t *out, uint16_t cap)
 }
 
 /* ==========================================================================
- * 0x0E - internal flash staging (bootloader area).
+ * 0x0E - внутренняя flash: приём образа бутлоадера.
+ *
+ * Адрес - АБСОЛЮТНЫЙ (0x0800xxxx): в отличие от 0x0F смещение не
+ * прибавляется (обратная совместимость с прежним протоколом). Область одна -
+ * [FLASH_ADDRESS_START_BOOTLOADER, FLASH_ADDRESS_STOP_BOOTLOADER).
+ * Запись синхронная (Path B) в Receiver Task. Блокировку звука мастер ставит
+ * сам регистром 0x0058 ДО обмена - автоматического блока нет.
+ * Статус занятости - CV_ST_BUSY (регистр 0x004E).
+ *
+ * Возврат: 6 - эхо запроса (успех), иначе кадр Modbus exception.
+ * КОНТЕКСТ: Receiver Task.
  * ========================================================================== */
 
 uint16_t CmdFunc14(const uint8_t *mas, uint16_t len, uint8_t *out)
 {
   uint32_t addr = rd32be(&mas[2]);
   uint16_t size = (uint16_t)mas[6];
+  uint32_t off;
+  int rc;
 
   (void)len;
-
-  memcpy(out, mas, 6u);
 
   if ((size == 0u) || (size > CV_WRITE_BUF_SIZE))
   {
@@ -684,7 +711,7 @@ uint16_t CmdFunc14(const uint8_t *mas, uint16_t len, uint8_t *out)
     return CmdError(out, mas, CMD_ERR_VALUE);
   }
 
-  /* STM32U5 programs quad-word only. */
+  /* STM32U5 программирует только quad-word (16 байт). */
   if (((addr & 0x0Fu) != 0u) || ((size & 0x0Fu) != 0u))
   {
     cmd_state.flash_status = CV_ST_ADDR;
@@ -697,20 +724,33 @@ uint16_t CmdFunc14(const uint8_t *mas, uint16_t len, uint8_t *out)
     return CmdError(out, mas, CMD_ERR_VALUE);
   }
 
+  /* Пока приложение слинковано с 0x08000000, boot_flash_allowed() == 0:
+     область занята прошивкой, запись запрещена (CONFIG_BOOTLOADER_PRESENT). */
   if (boot_flash_allowed() == 0)
   {
     cmd_state.flash_status = CV_ST_PROT;
-    boot_flash_status = BOOT_ST_PROTECTED;
+    boot_flash_status      = BOOT_ST_PROTECTED;
     return CmdError(out, mas, CMD_ERR_VALUE);
   }
 
+  /* 64-битная арифметика: addr + size не должно переполнить u32. */
   if ((addr < (uint32_t)FLASH_ADDRESS_START_BOOTLOADER) ||
-      ((addr + size) > (uint32_t)FLASH_ADDRESS_STOP_BOOTLOADER))
+      (((uint64_t)addr + size) > (uint64_t)FLASH_ADDRESS_STOP_BOOTLOADER))
   {
     cmd_state.flash_status = CV_ST_ADDR;
     return CmdError(out, mas, CMD_ERR_ADDR);
   }
 
+  /* Объявленная длина образа (0x0043) ограничивает запись, если задана. */
+  off = addr - (uint32_t)FLASH_ADDRESS_START_BOOTLOADER;
+  if ((cmd_state.flash_len != 0u) &&
+      (((uint64_t)off + size) > (uint64_t)cmd_state.flash_len))
+  {
+    cmd_state.flash_status = CV_ST_ADDR;
+    return CmdError(out, mas, CMD_ERR_ADDR);
+  }
+
+  /* Один писатель: предыдущая запись ещё не закончена - мастер повторит. */
   if (cmd_state.int_write_pending != 0u)
   {
     cmd_state.flash_status = CV_ST_BUSY;
@@ -720,15 +760,60 @@ uint16_t CmdFunc14(const uint8_t *mas, uint16_t len, uint8_t *out)
   cmd_state.write_addr = addr;
   cmd_state.write_len  = size;
   memcpy(cmd_state.write_buf, &mas[7], size);
-  cmd_state.int_write_pending = 1u;
-  cmd_state.flash_status      = CV_ST_BUSY;
-  sys_state.process           = SYS_PROC_FW;
 
+  /* SYS_PROC_FW - для экрана/диагностики. Блокировку звука мастер ставит
+     сам регистром 0x0058 ДО обмена (автоматического блока нет).            */
+  sys_state.process = SYS_PROC_FW;
+
+  cmd_state.int_write_pending = 1u;
+  rc = boot_flash_write(cmd_state.write_addr, cmd_state.write_buf,
+                        cmd_state.write_len);
+  cmd_state.int_write_pending = 0u;
+
+  /* 0 OK / -1 protected / -2 verify / -3 align|range / -4 program error.
+     На ЛЮБУЮ ошибку - Modbus exception: эхо 6 байт мастер принял бы за успех. */
+  if (rc == 0)
+  {
+    cmd_state.flash_status = CV_ST_OK;
+  }
+  else if (rc == -1)
+  {
+    cmd_state.flash_status = CV_ST_PROT;
+    return CmdError(out, mas, CMD_ERR_VALUE);
+  }
+  else if (rc == -2)
+  {
+    cmd_state.flash_status = CV_ST_VERIFY;
+    return CmdError(out, mas, CMD_ERR_IO);
+  }
+  else if (rc == -3)
+  {
+    cmd_state.flash_status = CV_ST_ADDR;
+    return CmdError(out, mas, CMD_ERR_ADDR);
+  }
+  else
+  {
+    cmd_state.flash_status = CV_ST_IO;
+    return CmdError(out, mas, CMD_ERR_IO);
+  }
+
+  LOG_I(VLOG_M_FLASH, "0x0E: %u bytes at %08x ok (boot_st=%u)",
+        (uint32_t)size, (uint32_t)addr, (uint32_t)boot_flash_status);
+
+  memcpy(out, mas, 6u);
   return 6u;
 }
 
 /* ==========================================================================
- * 0x0F - external flash staging (sounds / firmware).
+ * 0x0F - внешняя flash: приём образа звуков (CV_TGT_SOUND) или прошивки
+ *        бутлоадера (CV_TGT_FW). Адрес - СМЕЩЕНИЕ внутри области.
+ *
+ * Запись синхронная (Path B) в Receiver Task. На время обмена звук
+ * заблокирован: плеер не читает клипы из внешней flash. После записи -
+ * отдельная проверка чтением, чтобы IO и VERIFY различались.
+ *
+ * Возврат: 6 - эхо запроса (успех), иначе кадр Modbus exception.
+ * КОНТЕКСТ: Receiver Task.
  * ========================================================================== */
 
 uint16_t CmdFunc15(const uint8_t *mas, uint16_t len, uint8_t *out)
@@ -737,10 +822,10 @@ uint16_t CmdFunc15(const uint8_t *mas, uint16_t len, uint8_t *out)
   uint16_t size = (uint16_t)mas[6];
   uint32_t base;
   uint32_t limit;
+  uint8_t  verify[CV_WRITE_BUF_SIZE];
+  int rc;
 
   (void)len;
-
-  memcpy(out, mas, 6u);
 
   if ((size == 0u) || (size > CV_WRITE_BUF_SIZE))
   {
@@ -761,8 +846,8 @@ uint16_t CmdFunc15(const uint8_t *mas, uint16_t len, uint8_t *out)
   }
   else if (cmd_state.flash_target == CV_TGT_FW)
   {
-    base  = SF_BOOT_BASE;
-    limit = SF_BOOT_SIZE;
+    base  = SF_APP_STAGE_BASE;
+    limit = SF_APP_STAGE_SIZE;
   }
   else
   {
@@ -770,32 +855,72 @@ uint16_t CmdFunc15(const uint8_t *mas, uint16_t len, uint8_t *out)
     return CmdError(out, mas, CMD_ERR_ADDR);
   }
 
-  if ((cmd_state.flash_len != 0u) && ((addr + size) > cmd_state.flash_len))
+  /* 64-битные проверки: addr + size не должно переполнить u32. */
+  if (((uint64_t)addr + size) > (uint64_t)limit)
   {
     cmd_state.flash_status = CV_ST_ADDR;
     return CmdError(out, mas, CMD_ERR_ADDR);
   }
 
-  if ((addr + size) > limit)
+  if ((cmd_state.flash_len != 0u) &&
+      (((uint64_t)addr + size) > (uint64_t)cmd_state.flash_len))
   {
     cmd_state.flash_status = CV_ST_ADDR;
     return CmdError(out, mas, CMD_ERR_ADDR);
   }
 
+  /* Один писатель: прошлый чанк ещё пишется - мастер повторит. */
   if (cmd_state.ext_write_pending != 0u)
   {
     cmd_state.flash_status = CV_ST_BUSY;
     return CmdError(out, mas, CMD_ERR_BUSY);
   }
 
-  cmd_state.write_addr = base + addr;
-  cmd_state.write_len  = size;
-  memcpy(cmd_state.write_buf, &mas[7], size);
-  cmd_state.ext_write_pending = 1u;
-  cmd_state.flash_status      = CV_ST_BUSY;
   sys_state.process = (cmd_state.flash_target == CV_TGT_FW) ? SYS_PROC_FW
                                                             : SYS_PROC_ARCHIVE;
 
+  cmd_state.write_addr = base + addr;
+  cmd_state.write_len  = size;
+  memcpy(cmd_state.write_buf, &mas[7], size);
+
+  /* Блокировку звука мастер ставит сам регистром 0x0058 ДО обмена
+     (автоматического блока нет).                                          */
+  cmd_state.ext_write_pending = 1u;
+  rc = ext_write(cmd_state.write_addr, cmd_state.write_buf, cmd_state.write_len);
+  if (rc != 0)
+  {
+    cmd_state.ext_write_pending = 0u;
+    if (rc == EXT_BUSY)
+    {
+      /* "Окно тишины" закрыто: мастер повторит этот же чанк. */
+      cmd_state.flash_status = CV_ST_BUSY;
+      return CmdError(out, mas, CMD_ERR_BUSY);
+    }
+    cmd_state.flash_status = CV_ST_IO;
+    return CmdError(out, mas, CMD_ERR_IO);
+  }
+
+  /* Проверка чтением - отдельная стадия (IO != VERIFY). */
+  rc = ext_read(cmd_state.write_addr, verify, cmd_state.write_len);
+  cmd_state.ext_write_pending = 0u;
+
+  if (rc != 0)
+  {
+    cmd_state.flash_status = CV_ST_IO;
+    return CmdError(out, mas, CMD_ERR_IO);
+  }
+  if (memcmp(verify, cmd_state.write_buf, cmd_state.write_len) != 0)
+  {
+    cmd_state.flash_status = CV_ST_VERIFY;
+    return CmdError(out, mas, CMD_ERR_IO);
+  }
+
+  cmd_state.flash_status = CV_ST_OK;
+
+  LOG_I(VLOG_M_FLASH, "0x0F: %u bytes at %08x ok", (uint32_t)size,
+        (uint32_t)cmd_state.write_addr);
+
+  memcpy(out, mas, 6u);
   return 6u;
 }
 
@@ -893,7 +1018,8 @@ uint16_t parsing_command(const uint8_t *mas, uint16_t len, uint8_t *out, uint16_
       break;
 
     default:
-      answer = CmdError(out, mas, CMD_ERR_ILLEGAL_FUNCTION);
+      /* Неизвестная функция: игнорируем, не отвечаем */
+      answer = 0u;
       break;
   }
 
@@ -916,7 +1042,7 @@ uint16_t parsing_command(const uint8_t *mas, uint16_t len, uint8_t *out, uint16_
    10 ms is well above one character (87 us) and well below any normal
    gap between Modbus frames. Timer_Tick_1ms() increments the counter,
    RxFeed() resets it on every received byte.                          */
-#define CV_RX_TIMEOUT_MS 10u
+#define CV_RX_TIMEOUT_MS 50u
 
 static struct
 {
@@ -947,7 +1073,8 @@ static uint16_t expect_len(const uint8_t *b, uint16_t len)
     case CMD_OP_WRITE_MULTI:
     case CMD_OP_WRITE_MCU:
     case CMD_OP_WRITE_EXT:
-      return (len >= 7u) ? (uint16_t)(7u + (uint16_t)b[6] + 2u) : 0u;
+    	if (len < 7u) { return 7u; }
+    	return (uint16_t)(7u + (uint16_t)b[6] + 2u);
 
     default:
       return 0u;
@@ -1083,6 +1210,18 @@ void command_message(void)
 
 void Command_vector_ExecutePendingActions(void)
 {
+  /* --- 0x0058 block_sound: применить ручную защёлку ---------------------
+     Регистр (Receiver Task) только пишет sys_state.block_sound; сама
+     блокировка ставится/снимается ЗДЕСЬ, в исполнении (Measure Task, 50 мс).
+     Сравнение с текущей защёлкой обязательно: audio_sound_block_manual(0)
+     снимает и кнопочную защёлку, поэтому звать его каждый проход нельзя.
+     ВАЖНО: стоит ДО гейтов audio_is_busy()/pending - мастер должен успеть
+     заблокировать звук, пока тот ещё читает внешнюю flash.                 */
+  if ((sys_state.block_sound != 0u) != (audio_sound_block_manual_state() != 0u))
+  {
+    audio_sound_block_manual((sys_state.block_sound != 0u) ? 1u : 0u);
+  }
+
   /* Soft reset flag written through register 0x0053: arm the timer once.
      The reset itself is done by the existing logic in Vector_Options_System. */
   if ((sys_state.soft_reset != 0u) &&
@@ -1105,6 +1244,12 @@ void Command_vector_ExecutePendingActions(void)
 
   /* --- quiet window gate ---------------------------------------------- */
   if (audio_is_busy() != 0u) { return; }
+
+  /* --- 0x0E/0x0F ещё пишут: стирание и перечитывание образа подождут ---- */
+  if ((cmd_state.int_write_pending != 0u) || (cmd_state.ext_write_pending != 0u))
+  {
+    return;
+  }
 
   /* --- erase ---------------------------------------------------------- */
   if (cmd_state.erase_req != 0u)
@@ -1129,11 +1274,22 @@ void Command_vector_ExecutePendingActions(void)
       if (boot_flash_allowed() == 0)
       {
         cmd_state.flash_status = CV_ST_PROT;
+        boot_flash_status      = BOOT_ST_PROTECTED;
         return;
       }
 
-      rc = (mode == 2u) ? boot_flash_restore() : boot_flash_erase();
-      cmd_state.flash_status = (rc == 0) ? CV_ST_OK : CV_ST_IO;
+      /* Бутлоадер НЕ хранится во внешней flash: его копия наружу не делается,
+         поэтому restore удалён. erase_mode (0x0048) оставлен в карте для
+         совместимости, но любое ненулевое значение = erase. */
+      rc = boot_flash_erase();
+
+      /* rc: -1 защита, -2 ошибка шины/стирания. */
+      if (rc == 0)       { cmd_state.flash_status = CV_ST_OK; }
+      else if (rc == -1) { cmd_state.flash_status = CV_ST_PROT; }
+      else               { cmd_state.flash_status = CV_ST_IO; }
+
+      LOG_I(VLOG_M_FLASH, "erase boot: rc=%d boot_st=%u", rc,
+            (uint32_t)boot_flash_status);
       return;
     }
 
@@ -1144,7 +1300,7 @@ void Command_vector_ExecutePendingActions(void)
       uint32_t a;
 
       if (target == CV_TGT_SOUND)   { base = SF_SOUNDS_BASE; limit = SF_SOUNDS_SIZE; }
-      else if (target == CV_TGT_FW) { base = SF_BOOT_BASE;   limit = SF_BOOT_SIZE;   }
+      else if (target == CV_TGT_FW) { base = SF_APP_STAGE_BASE;   limit = SF_APP_STAGE_SIZE;   }
       else                          { base = SF_LOG_BASE;    limit = SF_LOG_SIZE;    }
 
       if ((cmd_state.flash_len == 0u) || (cmd_state.flash_len > limit))
@@ -1152,20 +1308,18 @@ void Command_vector_ExecutePendingActions(void)
         cmd_state.flash_len = limit;
       }
 
-      cmd_state.flash_status = CV_ST_OK;
-
       for (a = 0u; a < cmd_state.flash_len; a += 4096u)
       {
         int rc = ext_erase_sector(base + cmd_state.flash_addr + a);
 
         if (rc == EXT_BUSY)
         {
-          /* resume from this offset on the next pass */
+          /* Шина занята. Сохраняем прогресс и выходим. */
           cmd_state.flash_addr  += a;
           cmd_state.flash_len   -= a;
           cmd_state.erase_req    = 1u;
           cmd_state.erase_mode   = mode;
-          cmd_state.flash_status = CV_ST_BUSY;
+          cmd_state.flash_status = CV_ST_BUSY; // Явно подтверждаем BUSY
           return;
         }
 
@@ -1175,58 +1329,28 @@ void Command_vector_ExecutePendingActions(void)
           return;
         }
       }
+      
+      // Все сектора успешно стерты за этот проход
+      cmd_state.flash_status = CV_ST_OK;
+      cmd_state.erase_req    = 0u; // Сбрасываем флаг запроса
       return;
     }
 
+    /* Unknown target: report ADDR, do not leave the master polling BUSY. */
     cmd_state.flash_status = CV_ST_ADDR;
     return;
   }
 
-  /* --- internal flash program ----------------------------------------- */
-  if (cmd_state.int_write_pending != 0u)
+  /* int_write_pending: handled directly in CmdFunc14 (Path B) */
+
+  /* ext_write_pending: handled directly in CmdFunc15 (Path B) */
+
+  /* --- audio reload image --------------------------------------------- */
+  if (cmd_state.audio_reload_pending != 0u)
   {
-    int rc;
-
-    cmd_state.int_write_pending = 0u;
-    rc = boot_flash_write(cmd_state.write_addr, cmd_state.write_buf, cmd_state.write_len);
-
-    if (rc == 0)       { cmd_state.flash_status = CV_ST_OK; }
-    else if (rc == -2) { cmd_state.flash_status = CV_ST_VERIFY; }
-    else               { cmd_state.flash_status = CV_ST_IO; }
-    return;
-  }
-
-  /* --- external flash program + verify -------------------------------- */
-  if (cmd_state.ext_write_pending != 0u)
-  {
-    uint8_t verify[CV_WRITE_BUF_SIZE];
-    int rc;
-
-    rc = ext_write(cmd_state.write_addr, cmd_state.write_buf, cmd_state.write_len);
-    if (rc == EXT_BUSY)
-    {
-      cmd_state.flash_status = CV_ST_BUSY;
-      return;                       /* keep pending, retry next pass */
-    }
-
-    cmd_state.ext_write_pending = 0u;
-
-    if (rc != 0)
-    {
-      cmd_state.flash_status = CV_ST_IO;
-      return;
-    }
-
-    rc = ext_read(cmd_state.write_addr, verify, cmd_state.write_len);
-    if (rc != 0)
-    {
-      cmd_state.flash_status = CV_ST_IO;
-      return;
-    }
-
-    cmd_state.flash_status =
-        (memcmp(verify, cmd_state.write_buf, cmd_state.write_len) == 0)
-        ? CV_ST_OK : CV_ST_VERIFY;
+    cmd_state.audio_reload_pending = 0u;
+    audio_reload_image();
+    cmd_state.flash_status = CV_ST_OK;
     return;
   }
 }

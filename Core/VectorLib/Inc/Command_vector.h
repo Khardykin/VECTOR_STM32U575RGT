@@ -60,6 +60,7 @@ enum
 #define OBJ_SENSORS  8u   /* sensors_status                            */
 #define OBJ_CMD      9u   /* cmd_state                                 */
 #define OBJ_SYS     10u   /* sys_state                                 */
+#define OBJ_SNDTEST 11u
 
 typedef struct
 {
@@ -110,6 +111,7 @@ typedef struct
   /* Staging buffer for 0x0E / 0x0F. */
   volatile uint8_t int_write_pending;
   volatile uint8_t ext_write_pending;
+  volatile uint8_t audio_reload_pending;
   uint32_t write_addr;
   uint16_t write_len;
   uint8_t  write_buf[CV_WRITE_BUF_SIZE];
