@@ -100,14 +100,14 @@ def decode(t,p):
 def do_clear(ser,s,erase):
     if erase:
         print("  стирание первого сектора журнала (target=LOG)...")
-        wr(ser,s,0x0045,1); wr(ser,s,0x0046,0); wr(ser,s,0x0040,4)
-        wr32(ser,s,0x0041,0); wr32(ser,s,0x0043,4096); wr(ser,s,0x0049,1)
+        wr(ser,s,0x0048,1); wr(ser,s,0x0049,0); wr(ser,s,0x0043,4)
+        wr32(ser,s,0x0044,0); wr32(ser,s,0x0046,4096); wr(ser,s,0x004C,1)
         t0=time.time()
         while time.time()-t0<3.0:
-            if rd(ser,s,0x0047)==0: break
+            if rd(ser,s,0x004A)==0: break
             time.sleep(0.1)
     print("  обнуление указателей 0x0026/0x0028...")
-    ok=wr32(ser,s,0x0026,0) and wr32(ser,s,0x0028,0); wr(ser,s,0x004A,1)
+    ok=wr32(ser,s,0x0026,0) and wr32(ser,s,0x0028,0); wr(ser,s,0x004D,1)
     time.sleep(0.2); st=stats(ser,s)
     good=ok and st and st["begin"]==0 and st["current"]==0
     print("  OK: указатели 0/0" if good else "  FAIL: %s"%st)

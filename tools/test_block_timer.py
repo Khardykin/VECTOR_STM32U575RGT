@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 test_block_timer.py — снятие block_sound по таймеру TIMER_RTC_DATA_EXCHANGE_END.
-Поднимает 0x0058=1, ждёт 35 с БЕЗ обмена по COM, затем читает зеркало и бит State.
+Поднимает 0x005B=1, ждёт 35 с БЕЗ обмена по COM, затем читает зеркало и бит State.
 Если audio_sound_block_reset() не обнуляет sys_state.block_sound — блокировка
 воскреснет за 50 мс, и мы увидим block_sound=1 / State.bit0=1.
 Запуск: py tools/test_block_timer.py COM4 --slave 100

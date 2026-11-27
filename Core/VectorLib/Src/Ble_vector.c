@@ -25,7 +25,7 @@
  * Отличия от Avis (адаптация под VECTOR):
  *  - ADVMSDDATASET (пуш своих данных в рекламу) заменён на ADVMSDDATAGET:
  *    запрос -> ответ hex-строкой -> str_ble_data_set_t -> Ble_ApplyConnectedDevice()
- *    -> отметка в ble_stg; публикация в Connected_device (SNS_Dev_Type, включая
+ *    -> отметка в ble_stg; публикация в Ble_telemetry.Connected_device (SNS_Dev_Type, включая
  *    per-канальные поля и OR ошибок) - Ble_Control_States_Update (п.66);
  *  - транспорт: ring InputBuffer[TYPE_BLE] (USART3 ISR, main_vector.c) вместо
  *    прямого UART; время/паузы — GetTick()/Delay() (vector_macros);
@@ -41,7 +41,7 @@
  * байт-в-байт str_ble_data_set_t из Ble_mk01.h (6+5N); пакеты v1: BEACONS
  * (0x11), PPE (0x21), SUBDEV (0x31, с серийником), AGG (0xF1, BlockMask +
  * блоки) — раскладываются в промежуточное хранилище ble_stg, оттуда выходным
- * мостом Ble_Control_States_Update (п.66) — в Connected_device и
+ * мостом Ble_Control_States_Update (п.66) — в Ble_telemetry.Connected_device и
  * Ble_telemetry (shared_types.h) для LoRa v4. ДОПУЩЕНИЯ по проволоке UART (уточнить у автора/модуля):
  *  - запрос отправляется строкой "AT+ADVMSDDATAGET" БЕЗ '=' и без payload;
  *  - ответ модуля: hex-ASCII принятых данных, начиная с receive[2] (как у
@@ -53,7 +53,7 @@
  * сборки) в свой ble_in; ВЫХОДНОЙ Ble_Control_States_Update() — ЕДИНСТВЕННОЕ
  * место, где принятые данные обновляются в основные массивы: Ble_Apply*
  * раскладывают пакеты в промежуточный ble_stg (только BLE-поток, без
- * блокировок), публикация в Connected_device/Ble_telemetry — целыми блоками
+ * блокировок), публикация в Ble_telemetry.Connected_device/Ble_telemetry — целыми блоками
  * под TX_DISABLE, бит ERR_BLE в Config_common.StateErr — под Sys_Cfg_Lock
  * (StateErr пишут и другие потоки). Оба моста зовутся из Ble_Run() каждый
  * проход. Прочий код модуля внешние структуры НЕ читает и НЕ пишет.
@@ -75,7 +75,7 @@
 /* Инклуды проекта - В ОДНОМ МЕСТЕ (агрегатор main_vector.h): config_device.h
    (CONFIG_BLE определён ДО Ble_vector.h - порядок в агрегаторе соблюдён),
    buffer.h (InputBuffer/check_buffer/receive_buffer), GetTick/Delay, лог,
-   tx_api.h (TX_DISABLE: целые снимки Connected_device/Ble_telemetry, п.65),
+   tx_api.h (TX_DISABLE: целые снимки Ble_telemetry.Connected_device/Ble_telemetry, п.65),
    stdio/string.                                                            */
 #include "main_vector.h"
 
@@ -162,7 +162,7 @@ void Ble_UpdateInputData(void)
 //===========================================================================================================================
 // ПРОМЕЖУТОЧНОЕ ХРАНИЛИЩЕ принятых данных (п.66): Ble_Apply* разбирают
 // пакеты ЗДЕСЬ (только BLE-поток, без блокировок - писатель один), а
-// публикует их в основные массивы (Connected_device/Ble_telemetry) ЕДИНАЯ
+// публикует их в основные массивы (Ble_telemetry.Connected_device/Ble_telemetry) ЕДИНАЯ
 // функция Ble_Control_States_Update() - целыми блоками под TX_DISABLE,
 // симметрично выходному мосту LoRa (Lora_Control_States_Update). Цена
 // хранилища ~250 байт .bss; сырьё GAS-пакета переиспользует уже существовавшую
@@ -313,7 +313,7 @@ static void Ble_ApplyPPE(const uint8_t *p, uint16_t len)
  * Шапка 9 байт: Header + SerialLo u16 + SerialHi u16 + hw + fw + charge +
  * sensors_enabled(:5)/rfu(:3); далее 6 байт на включённый канал (Setting
  * u16, п.65). Пакет копируется в ble_stg.subdev ЦЕЛИКОМ (с фактической
- * длиной); конвертация в Connected_device и Ble_telemetry.gas_serial -
+ * длиной); конвертация в Ble_telemetry.Connected_device и Ble_telemetry.gas_serial -
  * в Ble_Control_States_Update (п.66).
  */
 static void Ble_ApplySubdev(const uint8_t *raw, uint16_t len)
@@ -536,10 +536,10 @@ void Ble_Control_States_Update(void)
 		uint32_t state_or = 0, err_or = 0;
 
 		TX_DISABLE;		/* запись ЦЕЛЫМ снимком (п.65) */
-		Connected_device.dev_id                 = src->dev_id;
-		Connected_device.battery_charge_percent = src->charge;
-		Connected_device.HardwareVersion        = src->dev_hw_ver;
-		Connected_device.FirmwareVersion        = src->dev_fw_ver;
+		Ble_telemetry.Connected_device.dev_id                 = src->dev_id;
+		Ble_telemetry.Connected_device.battery_charge_percent = src->charge;
+		Ble_telemetry.Connected_device.HardwareVersion        = src->dev_hw_ver;
+		Ble_telemetry.Connected_device.FirmwareVersion        = src->dev_fw_ver;
 
 		/* У отправителя 7 слотов и 5-битная маска sensors_enabled - больше
 		   min(7, COUNT_CHAN) каналов всё равно не придёт.                  */
@@ -549,22 +549,22 @@ void Ble_Control_States_Update(void)
 				uint16_t conc = (uint16_t)((uint16_t)src->sensors[i].Concentration[0] |
 										   ((uint16_t)src->sensors[i].Concentration[1] << 8));
 
-				Connected_device.Sensor[i].channel          = i;
-				Connected_device.Sensor[i].num_formula_gas  = src->sensors[i].Type_gas;
-				Connected_device.Sensor[i].ConcentrationVal = (float)conc;
-				Connected_device.Sensor[i].StateErr         = src->sensors[i].State_channel;
-				Connected_device.Sensor[i].Setting          = src->sensors[i].Setting_channel;
+				Ble_telemetry.Connected_device.Sensor[i].channel          = i;
+				Ble_telemetry.Connected_device.Sensor[i].num_formula_gas  = src->sensors[i].Type_gas;
+				Ble_telemetry.Connected_device.Sensor[i].ConcentrationVal = (float)conc;
+				Ble_telemetry.Connected_device.Sensor[i].StateErr         = src->sensors[i].State_channel;
+				Ble_telemetry.Connected_device.Sensor[i].Setting          = src->sensors[i].Setting_channel;
 				state_or |= src->sensors[i].State_channel;
 				err_or   |= ((uint32_t)src->sensors[i].State_channel & ERROR_MASK_ST_1);
 			} else {
-				Connected_device.Sensor[i].channel = 0xFFu;	// канал отсутствует
+				Ble_telemetry.Connected_device.Sensor[i].channel = 0xFFu;	// канал отсутствует
 			}
 		}
-		Connected_device.State    = state_or;
-		Connected_device.StateErr = err_or;
+		Ble_telemetry.Connected_device.State    = state_or;
+		Ble_telemetry.Connected_device.StateErr = err_or;
 
 		/* свежесть данных под-устройства для LoRa v4 (секция SUB_TYPE_GAS и
-		   TYPE_STATIC собираются из Connected_device, пока gas_ms не устарел) */
+		   TYPE_STATIC собираются из Ble_telemetry.Connected_device, пока gas_ms не устарел) */
 		Ble_telemetry.gas_online = 1u;
 		Ble_telemetry.gas_ms     = ble_stg.gas_ms;
 		TX_RESTORE;
@@ -579,10 +579,10 @@ void Ble_Control_States_Update(void)
 
 		TX_DISABLE;		/* целый снимок для читателей из других потоков (п.65) */
 		Ble_telemetry.gas_serial      = ble_stg.gas_serial;
-		Connected_device.dev_id                 = pkt->SerialLo;
-		Connected_device.battery_charge_percent = pkt->charge;
-		Connected_device.HardwareVersion        = pkt->dev_hw_ver;
-		Connected_device.FirmwareVersion        = pkt->dev_fw_ver;
+		Ble_telemetry.Connected_device.dev_id                 = pkt->SerialLo;
+		Ble_telemetry.Connected_device.battery_charge_percent = pkt->charge;
+		Ble_telemetry.Connected_device.HardwareVersion        = pkt->dev_hw_ver;
+		Ble_telemetry.Connected_device.FirmwareVersion        = pkt->dev_fw_ver;
 
 		for (uint8_t i = 0; i < (uint8_t)COUNT_CHAN; i++) {
 			if ((i < COUNT_CHAN_BLE) &&
@@ -591,19 +591,19 @@ void Ble_Control_States_Update(void)
 				uint16_t conc = (uint16_t)((uint16_t)pkt->sensors[i].Concentration[0] |
 										   ((uint16_t)pkt->sensors[i].Concentration[1] << 8));
 
-				Connected_device.Sensor[i].channel          = i;
-				Connected_device.Sensor[i].num_formula_gas  = pkt->sensors[i].Type_gas;
-				Connected_device.Sensor[i].ConcentrationVal = (float)conc;
-				Connected_device.Sensor[i].StateErr         = pkt->sensors[i].State_channel;
-				Connected_device.Sensor[i].Setting          = pkt->sensors[i].Setting_channel;
+				Ble_telemetry.Connected_device.Sensor[i].channel          = i;
+				Ble_telemetry.Connected_device.Sensor[i].num_formula_gas  = pkt->sensors[i].Type_gas;
+				Ble_telemetry.Connected_device.Sensor[i].ConcentrationVal = (float)conc;
+				Ble_telemetry.Connected_device.Sensor[i].StateErr         = pkt->sensors[i].State_channel;
+				Ble_telemetry.Connected_device.Sensor[i].Setting          = pkt->sensors[i].Setting_channel;
 				state_or |= pkt->sensors[i].State_channel;
 				err_or   |= ((uint32_t)pkt->sensors[i].State_channel & ERROR_MASK_ST_1);
 			} else {
-				Connected_device.Sensor[i].channel = 0xFFu;
+				Ble_telemetry.Connected_device.Sensor[i].channel = 0xFFu;
 			}
 		}
-		Connected_device.State    = state_or;
-		Connected_device.StateErr = err_or;
+		Ble_telemetry.Connected_device.State    = state_or;
+		Ble_telemetry.Connected_device.StateErr = err_or;
 
 		Ble_telemetry.gas_online = 1u;
 		Ble_telemetry.gas_ms     = ble_stg.subdev_ms;
@@ -810,9 +810,16 @@ static uint8_t Ble_ReadAnswer(BLE_CMD_t command)
 			int m[6] = {0};
 			sscanf((char*)&buffer_uart_ble.receive[2],
 				   "%02x%02x%02x%02x%02x%02x", &m[0], &m[1], &m[2], &m[3], &m[4], &m[5]);
+			/* MAC публикуем в BLE_TELEMETRY (читают регистры in_map и индикация)
+			   ЦЕЛЫМ 6-байтным снимком под TX_DISABLE - правило п.65. */
+			TX_INTERRUPT_SAVE_AREA;
+			TX_DISABLE;
 			for (uint8_t i = 0; i < 6u; i++) {
 				MACAddrBle[i] = (uint8_t)m[i];
+				Ble_telemetry.own_mac[i] = (uint8_t)m[i];
 			}
+			Ble_telemetry.own_mac_valid = 1u;
+			TX_RESTORE;
 		}
 		break;
 	case CMD_ADVMSDDATAGET: {						// пакет протокола v1 (hex)
@@ -930,7 +937,7 @@ void Ble_DeInit(uint8_t init)
  * @brief Периодический ОПРОС принятых данных (замена Ble_MsdDataSet).
  * @param  Нет. @retval Нет.
  * Контекст: BLE-поток (Ble_Run по SET-таймеру, TIME_RTC_BLE_DATA_SET=60 с).
- * AT+ADVMSDDATAGET -> ответ hex -> ble_stg (публикация в Connected_device -
+ * AT+ADVMSDDATAGET -> ответ hex -> ble_stg (публикация в Ble_telemetry.Connected_device -
  * Ble_Control_States_Update в конце этого же прохода Ble_Run, п.66).
  */
 void Ble_MsdDataGet(void)
@@ -1064,7 +1071,7 @@ void Ble_Receive(void)
  * МОСТЫ (п.66): каждый проход начинается ВХОДНЫМ мостом
  * Ble_UpdateInputData() (основные структуры -> ble_in: серийник, метка
  * сборки, бит TURN_ON_BLE) и заканчивается ВЫХОДНЫМ
- * Ble_Control_States_Update() (ble_stg -> Connected_device/Ble_telemetry под
+ * Ble_Control_States_Update() (ble_stg -> Ble_telemetry.Connected_device/Ble_telemetry под
  * TX_DISABLE + ERR_BLE -> StateErr под Sys_Cfg_Lock); прямых обращений к
  * основным структурам в остальном коде модуля не осталось.
  */

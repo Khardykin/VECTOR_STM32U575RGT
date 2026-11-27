@@ -14,8 +14,8 @@
 
 /* ==========================================================================
  * Backing objects (declared by the project headers):
- *   Sns_Cfg_struct, Connected_device, tempsensor_calib, sys_state
- *   sensors_status; appkey / deveui_com only when CONFIG_LORA
+ *   Sns_Cfg_struct (Config_common/Config_lora/Config_ble/Config_tempcal/
+ *   Config_archive/Working_data), Ble_telemetry.Connected_device, sys_state, sensors_status
  * ========================================================================== */
 
 cmd_state_t cmd_state;
@@ -24,28 +24,13 @@ cmd_state_t cmd_state;
 /* ==========================================================================
  * LoRa key fields.
  *
- * appkey[16] and deveui_com[8] are defined by the LoRa module and exist only
- * when CONFIG_LORA == 1. With LoRa off the register map must stay intact, so
- * the fields are backed by local RAM stubs: reads return zero, writes are
- * accepted but not persisted. Sizes come from the protocol (CV_*_SIZE).
+ * appkey_com[16] and deveui_com[8] live in Sns_Cfg_struct.Config_lora
+ * (shared_types.h): the register map is intact regardless of CONFIG_LORA,
+ * reads/writes go straight to the configuration and are persisted with it.
+ * The working copy inside the LoRa module is lora_internal_state_t
+ * (Lora_S7678S.c), synchronised by Lora_InitAppkey()/Lora_InitDeveui().
+ * Sizes come from the protocol (CV_*_SIZE).
  * ========================================================================== */
-#if CONFIG_LORA
-
-#define CV_APPKEY_PTR   appkey
-#define CV_DEVEUI_PTR   deveui_com
-
-typedef char cv_appkey_size_chk[(sizeof(appkey)     == CV_APPKEY_SIZE) ? 1 : -1];
-typedef char cv_deveui_size_chk[(sizeof(deveui_com) == CV_DEVEUI_SIZE) ? 1 : -1];
-
-#else
-
-static uint8_t cv_appkey_stub[CV_APPKEY_SIZE];
-static uint8_t cv_deveui_stub[CV_DEVEUI_SIZE];
-
-#define CV_APPKEY_PTR   cv_appkey_stub
-#define CV_DEVEUI_PTR   cv_deveui_stub
-
-#endif /* CONFIG_LORA */
 
 /* ==========================================================================
  * com_map - holding registers, sequential from 0x0001.
@@ -53,6 +38,7 @@ static uint8_t cv_deveui_stub[CV_DEVEUI_SIZE];
  * ========================================================================== */
 
 #define CM(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(SNS_CFG_Type_common,f), (t), 0u, OBJ_COMMON }
+#define CL(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(SNS_Lora_Type,f),      (t), 0u, OBJ_LORA }
 #define AR(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(SNS_Archive_Type,f),    (t), 0u, OBJ_ARCHIVE }
 #define WK(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(SNS_Working_Type,f),    (t), 0u, OBJ_WORKING }
 #define TC(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(TEMPSENSOR_CALIB,f),    (t), 0u, OBJ_TEMPCAL }
@@ -61,11 +47,12 @@ static uint8_t cv_deveui_stub[CV_DEVEUI_SIZE];
 #define ST(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(sensors_status_t,f),    (t), 0u, OBJ_SENSORS }
 #define DV(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(SNS_Dev_Type,f),        (t), 0u, OBJ_DEVICE }
 #define SN(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(sound_test_t,f),        (t), 0u, OBJ_SNDTEST }
+#define BT(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(BLE_TELEMETRY,f),       (t), 0u, OBJ_TELEMETRY }
+#define BT_N(f,a,t,n) { (uint16_t)(a), (uint16_t)offsetof(BLE_TELEMETRY,f),    (t), (n), OBJ_TELEMETRY }
 
 /* Arrays: element count is the only extra datum. */
 #define TC_N(f,a,t,n) { (uint16_t)(a), (uint16_t)offsetof(TEMPSENSOR_CALIB,f), (t), (n), OBJ_TEMPCAL }
 #define ST_N(f,a,t,n) { (uint16_t)(a), (uint16_t)offsetof(sensors_status_t,f), (t), (n), OBJ_SENSORS }
-#define ARR(a,t,n,obj) { (uint16_t)(a), 0u, (t), (n), (obj) }
 
 static const reg_map_t com_map[] =
 {
@@ -84,10 +71,10 @@ static const reg_map_t com_map[] =
   CM(battery_charge_volt_lim_1, 0x0010, T_U16),
   CM(battery_charge_volt_lim_2, 0x0011, T_U16),
   CM(Gps_type_nav,              0x0012, T_U32),
-  CM(PeriodTimeLora,            0x0014, T_U16),
-  CM(Lora_Config_Flags,         0x0015, T_U16),
-  CM(Lora_freq_rx2,             0x0016, T_U32),
-  CM(Lora_dr_rx2,               0x0018, T_U16),
+  CL(PeriodTimeLora,            0x0014, T_U16),
+  CL(Lora_Config_Flags,         0x0015, T_U16),
+  CL(Lora_freq_rx2,             0x0016, T_U32),
+  CL(Lora_dr_rx2,               0x0018, T_U16),
   CM(Immobility_Enable,         0x0019, T_U16),
   CM(Immobility_Window_s,       0x001A, T_U16),
   CM(Immobility_PreAlarm_s,     0x001B, T_U16),
@@ -105,48 +92,55 @@ static const reg_map_t com_map[] =
 
   { 0x002Au, (uint16_t)offsetof(SNS_CFG, application_language), T_ENUM, 0u, OBJ_CFG },
 
-  TC_N(temperature,             0x002B, T_FLT4, 1),   /* one float  */
-  TC(flag,                      0x002D, T_U16),
+  TC_N(temperature,             0x002B, T_FLT4, 1),   /* эталон калибровки, °C */
+  TC(flag_temp,                 0x002D, T_U16),       /* 1 = калибровать температуру */
+  /* --- калибровка давления BME280 (Sns_Cfg_struct.Config_tempcal) ------
+     Регистры задают ЭТАЛОН давления (гПа); смещение вычисляется в Measure
+     Task и хранится в конфиге (регистром не выставляется).                */
+  TC_N(pressure,                0x002E, T_FLT4, 1),   /* эталон, гПа    */
+  TC(flag_pressure,             0x0030, T_U16),       /* 1 = калибровать давление */
 
-  ARR(0x002E, T_STR, CV_APPKEY_SIZE, OBJ_APPKEY),          /* 16 bytes   */
-  ARR(0x0036, T_STR, CV_DEVEUI_SIZE, OBJ_DEVEUI),          /*  8 bytes   */
+  { 0x0031u, (uint16_t)offsetof(SNS_Lora_Type, appkey_com),
+    T_STR, CV_APPKEY_SIZE, OBJ_LORA },                      /* 16 bytes   */
+  { 0x0039u, (uint16_t)offsetof(SNS_Lora_Type, deveui_com),
+    T_STR, CV_DEVEUI_SIZE, OBJ_LORA },                      /*  8 bytes   */
 
-  CS(flash_target,              0x0040, T_U16),
-  CS(flash_addr,                0x0041, T_U32),
-  CS(flash_len,                 0x0043, T_U32),
-  CS(flash_key,                 0x0045, T_U32),
-  CS(flash_status,              0x0047, T_U16),
-  CS(erase_mode,                0x0048, T_U16),
-  CS(erase_req,                 0x0049, T_U8),
-  CS(save_config,               0x004A, T_U8),
-  CS(save_config_default,       0x004B, T_U8),
-  CS(load_config_default,       0x004C, T_U8),
-  CS(fw_apply_req,              0x004D, T_U8),
-  CS(int_write_pending,         0x004E, T_U8),
-  CS(ext_write_pending,         0x004F, T_U8),
-  CS(write_addr,                0x0050, T_U32),
-  CS(write_len,                 0x0052, T_U16),
+  CS(flash_target,              0x0043, T_U16),
+  CS(flash_addr,                0x0044, T_U32),
+  CS(flash_len,                 0x0046, T_U32),
+  CS(flash_key,                 0x0048, T_U32),
+  CS(flash_status,              0x004A, T_U16),
+  CS(erase_mode,                0x004B, T_U16),
+  CS(erase_req,                 0x004C, T_U8),
+  CS(save_config,               0x004D, T_U8),
+  CS(save_config_default,       0x004E, T_U8),
+  CS(load_config_default,       0x004F, T_U8),
+  CS(fw_apply_req,              0x0050, T_U8),
+  CS(int_write_pending,         0x0051, T_U8),
+  CS(ext_write_pending,         0x0052, T_U8),
+  CS(write_addr,                0x0053, T_U32),
+  CS(write_len,                 0x0055, T_U16),
 
-  SS(soft_reset,                0x0053, T_U8),
-  SS(power,                     0x0054, T_ENUM),
-  SS(process,                   0x0055, T_ENUM),
-  SS(fw_pending,                0x0056, T_U8),
-  SS(data_exchange,             0x0057, T_U8),
-  SS(block_sound,               0x0058, T_U8),
-  CS(audio_reload_pending,      0x0059, T_U8),
+  SS(soft_reset,                0x0056, T_U8),
+  SS(power,                     0x0057, T_ENUM),
+  SS(process,                   0x0058, T_ENUM),
+  SS(fw_pending,                0x0059, T_U8),
+  SS(data_exchange,             0x005A, T_U8),
+  SS(block_sound,               0x005B, T_U8),
+  CS(audio_reload_pending,      0x005C, T_U8),
 
   /* Тест звука: req/stop - заявки (движок сбрасывает сам), остальное R/O. */
-  SN(req,                       0x0060, T_U8),
-  SN(stop,                      0x0061, T_U8),
-  SN(index,                     0x0062, T_U16),
-  SN(repeats,                   0x0063, T_U8),
-  SN(loop,                      0x0064, T_U8),
-  SN(active,                    0x0065, T_U8),
-  SN(source,                    0x0066, T_U8),
-  SN(last_index,                0x0067, T_U16),
-  SN(cnt_start,                 0x0068, T_U32),
-  SN(cnt_done,                  0x006A, T_U32),
-  SN(count,                     0x006C, T_U16),   /* звуков в образе (R)     */
+  SN(req,                       0x0063, T_U8),
+  SN(stop,                      0x0064, T_U8),
+  SN(index,                     0x0065, T_U16),
+  SN(repeats,                   0x0066, T_U8),
+  SN(loop,                      0x0067, T_U8),
+  SN(active,                    0x0068, T_U8),
+  SN(source,                    0x0069, T_U8),
+  SN(last_index,                0x006A, T_U16),
+  SN(cnt_start,                 0x006B, T_U32),
+  SN(cnt_done,                  0x006D, T_U32),
+  SN(count,                     0x006F, T_U16),   /* звуков в образе (R)     */
 
   { 0u, 0u, 0u, 0u, 0u }
 };
@@ -165,21 +159,50 @@ static const reg_map_t in_map[] =
   ST_N(Accel_x,                 0x000D, T_FLT4, 1),
   ST_N(Accel_y,                 0x000F, T_FLT4, 1),
   ST_N(Accel_z,                 0x0011, T_FLT4, 1),
-  ST_N(Temperature_calib_offset,0x0013, T_FLT4, 1),
-  ST(cnt_init_ok,               0x0015, T_U32),
-  ST(cnt_bme_reads,             0x0017, T_U32),
-  ST(cnt_accel_reads,           0x0019, T_U32),
-  ST(cnt_battery_reads,         0x001B, T_U32),
-  ST(cnt_rotation_events,       0x001D, T_U32),
-  ST(cnt_fall_events,           0x001F, T_U32),
-  ST(cnt_read_ms,               0x0021, T_U32),
-  ST(last_read_ms,              0x0023, T_U32),
-  DV(dev_id,                    0x0025, T_U16),
-  DV(State,                     0x0026, T_U32),
-  DV(StateErr,                  0x0028, T_U32),
-  DV(battery_charge_percent,    0x002A, T_U16),
-  DV(HardwareVersion,           0x002B, T_U16),
-  DV(FirmwareVersion,           0x002C, T_U16),
+  /* Поправки калибровки: источник - Config_tempcal (SNS_CFG), только чтение. */
+  TC_N(temperature_calib_offset,0x0013, T_FLT4, 1),   /* 0x0013-0x0014 */
+  TC_N(pressure_calib_offset,   0x0015, T_FLT4, 1),   /* 0x0015-0x0016 */
+  ST(cnt_init_ok,               0x0017, T_U32),
+  ST(cnt_bme_reads,             0x0019, T_U32),
+  ST(cnt_accel_reads,           0x001B, T_U32),
+  ST(cnt_battery_reads,         0x001D, T_U32),
+  ST(cnt_rotation_events,       0x001F, T_U32),
+  ST(cnt_fall_events,           0x0021, T_U32),
+  ST(cnt_read_ms,               0x0023, T_U32),
+  ST(last_read_ms,              0x0025, T_U32),
+  /* --- Подключённое под-устройство (SNS_Dev_Type) и BLE-телеметрия -----------
+     ОТДЕЛЬНЫЙ блок input-регистров 0x0100..: строгое разделение таблиц Modbus
+     (в holding по 0x0100 лежит Config_ble - другая таблица). Connected_device
+     физически вложен в BLE_TELEMETRY (shared_types.h), но в карте остаётся
+     своим блоком OBJ_DEVICE: это свод AVIS, а не окружение.
+     BLE_TELEMETRY: own_mac - MAC СВОЕГО модуля (AT+BLEADDR?), остальное
+     заполняет Ble_vector.c (Ble_Control_States_Update). beacons[]/ppe[] -
+     байтовые массивы записей (ble_beacon_t 4 Б, ble_ppe_item_t 6 Б), пара
+     байт регистра - big-endian, как у T_STR.                                 */
+  DV(dev_id,                    0x0100, T_U16),
+  DV(State,                     0x0101, T_U32),       /* 0x0101-0x0102 */
+  DV(StateErr,                  0x0103, T_U32),       /* 0x0103-0x0104 */
+  DV(battery_charge_percent,    0x0105, T_U16),
+  DV(HardwareVersion,           0x0106, T_U16),
+  DV(FirmwareVersion,           0x0107, T_U16),
+
+  BT_N(own_mac,                 0x0108, T_STR, 6u),   /* 0x0108-0x010A */
+  BT(own_mac_valid,             0x010B, T_U8),
+  BT(beacon_count,              0x010C, T_U8),
+  BT(beacon_ms,                 0x010D, T_U32),       /* 0x010D-0x010E */
+  BT(ppe_count,                 0x010F, T_U8),
+  BT(ppe_ms,                    0x0110, T_U32),       /* 0x0110-0x0111 */
+  BT(gas_online,                0x0112, T_U8),
+  BT(gas_ms,                    0x0113, T_U32),       /* 0x0113-0x0114 */
+  BT(gas_serial,                0x0115, T_U16),
+  BT(bracelet_online,           0x0116, T_U8),
+  BT(bracelet_ms,               0x0117, T_U32),       /* 0x0117-0x0118 */
+  BT(bracelet_serial,           0x0119, T_U16),
+  BT(bracelet_battery,          0x011A, T_U8),
+  BT_N(beacons,                 0x011B, T_STR,
+       (uint8_t)(BLE_BEACONS_MAX * sizeof(ble_beacon_t))), /* 0x011B-0x013A */
+  BT_N(ppe,                     0x013B, T_STR,
+       (uint8_t)(BLE_PPE_MAX * sizeof(ble_ppe_item_t))),   /* 0x013B-0x0152 */
 
   { 0u, 0u, 0u, 0u, 0u }
 };
@@ -281,14 +304,14 @@ static volatile void *obj_ptr(uint8_t obj)
     case OBJ_ARCHIVE: return (volatile void *)&Sns_Cfg_struct.Config_archive;
     case OBJ_WORKING: return (volatile void *)&Sns_Cfg_struct.Working_data;
     case OBJ_CFG:     return (volatile void *)&Sns_Cfg_struct;
-    case OBJ_TEMPCAL: return (volatile void *)&tempsensor_calib;
-    case OBJ_APPKEY:  return (volatile void *)CV_APPKEY_PTR;
-    case OBJ_DEVEUI:  return (volatile void *)CV_DEVEUI_PTR;
-    case OBJ_DEVICE:  return (volatile void *)&Connected_device;
+    case OBJ_TEMPCAL: return (volatile void *)&Sns_Cfg_struct.Config_tempcal;
+    case OBJ_LORA:    return (volatile void *)&Sns_Cfg_struct.Config_lora;
+    case OBJ_DEVICE:  return (volatile void *)&Ble_telemetry.Connected_device;
     case OBJ_SENSORS: return (volatile void *)&sensors_status;
     case OBJ_CMD:     return (volatile void *)&cmd_state;
     case OBJ_SYS:     return (volatile void *)&sys_state;
     case OBJ_SNDTEST: return (volatile void *)&sound_test;
+    case OBJ_TELEMETRY: return (volatile void *)&Ble_telemetry;
     default:          return 0;
   }
 }
@@ -467,6 +490,64 @@ static uint8_t reg_set(const reg_map_t *m, uint16_t addr, uint16_t val)
   }
 }
 /* ==========================================================================
+ * BLE-конфигурация: ОДНА структура Sns_Cfg_struct.Config_ble (SNS_Ble_Type):
+ * глобальные параметры модуля (poll_period_s/adv_power/slot_count) + таблица
+ * слотов slot[SNS_BLE_COUNT] (MAC + тип).
+ *
+ * Поэлементно в com_map НЕ расписана: структура может меняться без правки
+ * карты. Диапазон COM-адресов: CV_BLE_BASE .. CV_BLE_BASE + CV_BLE_REGS - 1.
+ * Адрес -> линейное байтовое смещение off = (addr - CV_BLE_BASE) * 2; доступ -
+ * сырое байтовое окно на sizeof(Config_ble), раскладка полей не важна.
+ * Пара байт регистра - big-endian (как T_STR). Последний неполный регистр
+ * (если sizeof(SNS_Ble_Type) нечётный) читает/пишет только валидный байт.
+ *
+ * Возврат: 1 = адрес принадлежит структуре (значение прочитано/записано),
+ *          0 = адрес вне структуры.
+ * КОНТЕКСТ: Receiver Task (0x03/0x04/0x06/0x10), под Sys_Cfg_Lock для записи.
+ * ========================================================================== */
+#define CV_BLE_BASE   0x0100u
+#define CV_BLE_BYTES  ((uint32_t)sizeof(Sns_Cfg_struct.Config_ble))
+#define CV_BLE_REGS   ((uint16_t)((CV_BLE_BYTES + 1u) / 2u))
+
+static uint8_t ble_reg_access(uint16_t addr, uint16_t *val, uint8_t is_write)
+{
+  volatile uint8_t *p = (volatile uint8_t *)&Sns_Cfg_struct.Config_ble;
+  uint32_t off;
+  uint8_t  hi;
+  uint8_t  lo;
+
+  if ((addr < CV_BLE_BASE) ||
+      (addr >= (uint16_t)(CV_BLE_BASE + CV_BLE_REGS)))
+  {
+    return 0u;
+  }
+
+  off = (uint32_t)(addr - CV_BLE_BASE) * 2u;
+  if (off >= CV_BLE_BYTES) { return 0u; }
+
+  if (is_write == 0u)
+  {
+    hi = 0u;
+    lo = 0u;
+
+    cp_from(p + off, &hi, 1u);
+    if ((off + 1u) < CV_BLE_BYTES) { cp_from(p + off + 1u, &lo, 1u); }
+
+    *val = (uint16_t)(((uint16_t)hi << 8) | lo);
+  }
+  else
+  {
+    hi = (uint8_t)(*val >> 8);
+    lo = (uint8_t)*val;
+
+    cp_to(p + off, &hi, 1u);
+    if ((off + 1u) < CV_BLE_BYTES) { cp_to(p + off + 1u, &lo, 1u); }
+  }
+
+  return 1u;
+}
+
+/* ==========================================================================
  * Register access. No switch by address anywhere.
  * ========================================================================== */
 
@@ -474,27 +555,33 @@ static uint8_t hold_read(uint16_t addr, uint16_t *val)
 {
   const reg_map_t *m = map_find(com_map, addr);
 
-  if (m == 0) { return 0u; }
-  return reg_get(m, addr, val);
+  if (m != 0) { return reg_get(m, addr, val); }
+  return ble_reg_access(addr, val, 0u);
 }
 
 static uint8_t hold_write(uint16_t addr, uint16_t val)
 {
   const reg_map_t *m = map_find(com_map, addr);
 
-  if (m == 0) { return 0u; }
-  /* 0x0058 block_sound только ЗАПИСЫВАЕТСЯ в sys_state.block_sound.
-     Применяет блокировку Command_vector_ExecutePendingActions (Measure Task):
-     запись регистра идёт из Receiver Task, а действие - в исполнении.      */
-  return reg_set(m, addr, val);
+  if (m != 0)
+  {
+    /* 0x005B block_sound только ЗАПИСЫВАЕТСЯ в sys_state.block_sound.
+       Применяет блокировку Command_vector_ExecutePendingActions (Measure Task):
+       запись регистра идёт из Receiver Task, а действие - в исполнении.    */
+    return reg_set(m, addr, val);
+  }
+
+  return ble_reg_access(addr, &val, 1u);
 }
 
 static uint8_t input_read(uint16_t addr, uint16_t *val)
 {
   const reg_map_t *m = map_find(in_map, addr);
 
-  if (m != 0) { return reg_get(m, addr, val); }
-  return hold_read(addr, val);
+  /* 0x04 читает ТОЛЬКО in_map: holding-регистры (0x03/0x06/0x10) - другой
+     командой. Fallback на hold_read убран, таблицы строго разделены. */
+  if (m == 0) { return 0u; }
+  return reg_get(m, addr, val);
 }
 
 /* ==========================================================================

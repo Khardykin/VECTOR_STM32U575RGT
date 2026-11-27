@@ -18,8 +18,12 @@
 
 ### Таблицы регистров (оставить структуру `reg_map_t` и типы `T_U16`, `T_U32`, `T_STR`, `T_FLT4`):
 1. **`sn_map[]`** — поканальные настройки (`Sns_Cfg_struct.Sensor[chan]`, адреса `0x0102..0x0228`).
-2. **`com_map[]`** — общие настройки (`Sns_Cfg_struct.Config_common`, адреса `0x00FE..0x0316`).
-3. **`in_map[]`** — входные регистры телеметрии для команды `0x04` (адреса `0x0012..0x003A` + системные `0x0010`, `0x0011`, `0x0060..0x0062`, `0x0070..0x0073`, `0x0999`).
+2. **`com_map[]`** — holding-регистры `0x0001..0x006F` (Config_common/Config_lora/Config_tempcal/архив/Working_data, flash-управление, тест звука). Источник истины — `Command_vector.c`.
+3. **`in_map[]`** — входные регистры команды `0x04`, ДВЕ зоны:
+   - `0x0001..0x0026` — телеметрия датчиков (`sensors_status`) и поправки калибровки (`Config_tempcal`);
+   - `0x0100..0x0152` — отдельный блок: свод подключённого устройства AVIS (`Connected_device`, `OBJ_DEVICE`, `0x0100..0x0107`) и BLE-телеметрия (`BLE_TELEMETRY`, `OBJ_TELEMETRY`, `0x0108..0x0152`): MAC своего модуля `own_mac` (`0x0108..0x010A`), флаги/метки свежести маяков, СИЗ, AVIS и браслета, байтовые массивы `beacons[]` (`0x011B..0x013A`) и `ppe[]` (`0x013B..0x0152`).
+   Команда `0x04` читает ТОЛЬКО `in_map`: fallback на holding-регистры убран, таблицы `0x03/0x06/0x10` и `0x04` строго разделены.
+4. **`Config_ble`** — BLE-конфигурация: ОДНА структура `Sns_Cfg_struct.Config_ble` (`SNS_Ble_Type`) с адреса `0x0100` в holding-таблице (`0x03/0x06/0x10`); поэлементно в карту НЕ вписана. Состав: глобальные `poll_period_s`, `adv_power`, `slot_count` и таблица `slot[SNS_BLE_COUNT]` (`SNS_BLE_COUNT` = 26; запись 7 Б: MAC[6] + тип). Доступ — линейное байтовое окно: `off = (addr - 0x0100) * 2`, границы — `sizeof(Config_ble)` (сейчас 186 Б = 93 регистра, `0x0100..0x015C`). Механизм — `ble_reg_access()` в `Command_vector.c`. Тип слота хранится в нумерации `connect_dev_type_t`, при сборке `MACSET` конвертируется в BLE connect_dev_type_t (1 маяк, 2 СИЗ, 3 браслет, 4 AVIS).
 
 ### Системные и управляющие регистры (доступны для группового чтения `0x03` и записи `0x10`):
 Сохранить привычные системные адреса:
@@ -32,7 +36,7 @@
 - `0x0250`: при записи `!= 0` ставит флаг `cmd_state.save_config_default = 1`.
 - `0x0252`: при записи `!= 0` ставит флаг `cmd_state.load_config_default = 1`.
 - `0x0254`: сброс бита `ST_COMMON_BIT_DATA_EXCHANGE`.
-- `0x0256`: калибровка датчика температуры (`tempsensor_calib`).
+- `0x002B`, `0x002D`: калибровка температуры BME280 (эталон, `flag_temp`); `0x002E`, `0x0030`: калибровка давления (`pressure`, `flag_pressure`). Поправки — `Sns_Cfg_struct.Config_tempcal` (in_map `0x0013`/`0x0015`).
 - `0x0300`, `0x0301`: калибровка нуля и чувствительности АЦП (`adc_zero_calibration`, `adc_span_calibration`).
 - `0x0317..0x031E`: LoRa `appkey`.
 - `0x0700`: язык интерфейса (`application_language`).

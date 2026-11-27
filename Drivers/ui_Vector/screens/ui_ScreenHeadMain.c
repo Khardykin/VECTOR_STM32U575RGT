@@ -219,7 +219,6 @@ void ui_ScreenHeadMain_screen_init(void)
     lv_obj_set_x(ui_PanelHeadEnter, 0);
     lv_obj_set_y(ui_PanelHeadEnter, 10);
     lv_obj_set_align(ui_PanelHeadEnter, LV_ALIGN_CENTER);
-    lv_obj_add_flag(ui_PanelHeadEnter, LV_OBJ_FLAG_HIDDEN);     /// Flags
     lv_obj_remove_flag(ui_PanelHeadEnter, LV_OBJ_FLAG_SCROLLABLE);      /// Flags
     lv_obj_set_style_border_width(ui_PanelHeadEnter, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
 
@@ -227,7 +226,7 @@ void ui_ScreenHeadMain_screen_init(void)
     lv_obj_set_width(ui_LabelOk, 100);
     lv_obj_set_height(ui_LabelOk, 36);
     lv_obj_set_x(ui_LabelOk, 0);
-    lv_obj_set_y(ui_LabelOk, 4);
+    lv_obj_set_y(ui_LabelOk, 6);
     lv_obj_set_align(ui_LabelOk, LV_ALIGN_BOTTOM_RIGHT);
     lv_label_set_text(ui_LabelOk, _("Сохранить"));
     lv_obj_set_style_text_color(ui_LabelOk, lv_color_hex(0xFFFFFF), LV_PART_MAIN | LV_STATE_DEFAULT);
@@ -246,7 +245,7 @@ void ui_ScreenHeadMain_screen_init(void)
     lv_obj_set_width(ui_LabelBack, 100);
     lv_obj_set_height(ui_LabelBack, 36);
     lv_obj_set_x(ui_LabelBack, 0);
-    lv_obj_set_y(ui_LabelBack, 4);
+    lv_obj_set_y(ui_LabelBack, 6);
     lv_obj_set_align(ui_LabelBack, LV_ALIGN_BOTTOM_LEFT);
     lv_label_set_text(ui_LabelBack, _("Назад"));
     ui_object_set_themeable_style_property(ui_LabelBack, LV_PART_MAIN | LV_STATE_DEFAULT, LV_STYLE_TEXT_COLOR,
@@ -267,7 +266,7 @@ void ui_ScreenHeadMain_screen_init(void)
     lv_obj_set_width(ui_LabelSetEnter, LV_SIZE_CONTENT);   /// 1
     lv_obj_set_height(ui_LabelSetEnter, LV_SIZE_CONTENT);    /// 1
     lv_obj_set_x(ui_LabelSetEnter, 0);
-    lv_obj_set_y(ui_LabelSetEnter, -5);
+    lv_obj_set_y(ui_LabelSetEnter, -8);
     lv_obj_set_align(ui_LabelSetEnter, LV_ALIGN_CENTER);
     lv_label_set_text(ui_LabelSetEnter, _("000"));
     ui_object_set_themeable_style_property(ui_LabelSetEnter, LV_PART_MAIN | LV_STATE_DEFAULT, LV_STYLE_TEXT_COLOR,
@@ -280,7 +279,7 @@ void ui_ScreenHeadMain_screen_init(void)
     lv_obj_set_width(ui_LabelHeadEnter, LV_SIZE_CONTENT);   /// 1
     lv_obj_set_height(ui_LabelHeadEnter, LV_SIZE_CONTENT);    /// 1
     lv_obj_set_x(ui_LabelHeadEnter, 0);
-    lv_obj_set_y(ui_LabelHeadEnter, -5);
+    lv_obj_set_y(ui_LabelHeadEnter, -8);
     lv_obj_set_align(ui_LabelHeadEnter, LV_ALIGN_TOP_MID);
     lv_label_set_text(ui_LabelHeadEnter, _("Введите пароль"));
     ui_object_set_themeable_style_property(ui_LabelHeadEnter, LV_PART_MAIN | LV_STATE_DEFAULT, LV_STYLE_TEXT_COLOR,

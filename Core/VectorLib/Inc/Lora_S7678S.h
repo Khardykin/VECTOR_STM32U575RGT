@@ -458,8 +458,8 @@ typedef struct
 } Message_buffer_uart_lora;
 
 extern Message_buffer_uart_lora buffer_uart_lora;
-extern uint8_t deveui[8];
-extern uint8_t appkey[16];
+/* DevEUI/AppKey/AppEUI - внутри lora_internal_state_t (Lora_S7678S.c):
+   рабочая копия модуля; для COM - Sns_Cfg_struct.Config_lora. */
 //===========================================================================================================================
 // 9. PUBLIC API
 //===========================================================================================================================

@@ -4,16 +4,16 @@
 test_sound_test.py — проверка тестового воспроизведения (ALERT_SOUND_TEST).
 
 Регистры (holding, 0x03/0x06):
-  0x0060 req        W  1 = запуск (движок сбрасывает сам)
-  0x0061 stop       W  1 = останов
-  0x0062 index      RW индекс клипа в образе
-  0x0063 repeats    RW повторов фазы (0/1 = один)
-  0x0064 loop       RW 1 = крутить до stop/кнопки
-  0x0065 active     R  тест идёт
-  0x0066 source     R  0 = клип из flash, 1 = beep (образа нет)
-  0x0067 last_index R  что играли
-  0x0068/69 cnt_start R
-  0x006A/6B cnt_done  R
+  0x0063 req        W  1 = запуск (движок сбрасывает сам)
+  0x0064 stop       W  1 = останов
+  0x0065 index      RW индекс клипа в образе
+  0x0066 repeats    RW повторов фазы (0/1 = один)
+  0x0067 loop       RW 1 = крутить до stop/кнопки
+  0x0068 active     R  тест идёт
+  0x0069 source     R  0 = клип из flash, 1 = beep (образа нет)
+  0x006A last_index R  что играли
+  0x006B/6C cnt_start R
+  0x006D/6E cnt_done  R
 
 Запуск:
   py tools/test_sound_test.py COM4 --slave 100
@@ -28,10 +28,10 @@ try:
 except ImportError:
     sys.exit("нужен pyserial:  py -m pip install pyserial")
 
-R_REQ, R_STOP, R_INDEX, R_REPEATS, R_LOOP = 0x0060, 0x0061, 0x0062, 0x0063, 0x0064
-R_ACTIVE, R_SOURCE, R_LAST = 0x0065, 0x0066, 0x0067
-R_CNT_START, R_CNT_DONE, R_COUNT = 0x0068, 0x006A, 0x006C
-R_BLOCK, R_POWER, R_FST = 0x0058, 0x0054, 0x0047
+R_REQ, R_STOP, R_INDEX, R_REPEATS, R_LOOP = 0x0063, 0x0064, 0x0065, 0x0066, 0x0067
+R_ACTIVE, R_SOURCE, R_LAST = 0x0068, 0x0069, 0x006A
+R_CNT_START, R_CNT_DONE, R_COUNT = 0x006B, 0x006D, 0x006F
+R_BLOCK, R_POWER, R_FST = 0x005B, 0x0057, 0x004A
 
 EXC = {0x01: "ILLEGAL_FUNCTION", 0x02: "ILLEGAL_ADDRESS",
        0x03: "ILLEGAL_VALUE", 0x04: "SLAVE_FAILURE", 0x06: "BUSY"}
@@ -354,7 +354,7 @@ def main():
         return 0 if ok == len(RESULTS) else 1
 
     except MBExc as e:
-        print("\nModbus %s — проверь, что патч применён и регистры 0x0060+ в карте" % e)
+        print("\nModbus %s — проверь, что патч применён и регистры 0x0063+ в карте" % e)
         return 1
     except IOError as e:
         print("\nСвязь: %s" % e)

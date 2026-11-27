@@ -67,7 +67,7 @@ class ModbusMaster:
         t_start = time.time()
         while time.time() - t_start < timeout_sec:
             try:
-                st = self.read_reg(0x0047) # flash_status
+                st = self.read_reg(0x004A) # flash_status
                 if st == 0:
                     return time.time() - t_start # Успех, вернули время
                 elif st in [2, 3, 4, 5]: # PROT, ADDR, VERIFY, IO
@@ -125,28 +125,28 @@ def main():
     try:
         # 1. Блокировка звука
         print("\n1. Block Sound")
-        mb.write_reg(0x0058, 1) # block_sound
+        mb.write_reg(0x005B, 1) # block_sound
         
         # 2. Настройка ключа и цели
         print("2. Setup Key/Target")
-        mb.write_u32(0x0045, 1) # flash_key = 1
-        mb.write_reg(0x0040, 1) # flash_target = SOUND
+        mb.write_u32(0x0048, 1) # flash_key = 1
+        mb.write_reg(0x0043, 1) # flash_target = SOUND
         
         # 3. ГАРАНТИРОВАННОЕ СТИРАНИЕ ОБЛАСТИ SOUNDS
         erase_size = ((filesize + 4095) // 4096) * 4096
         sectors_count = erase_size // 4096
         print(f"\n3. Erasing {erase_size} bytes ({sectors_count} sectors)...")
         
-        mb.write_u32(0x0041, 0)       # flash_addr = 0
-        mb.write_u32(0x0043, erase_size) # flash_len = размер для стирания
-        mb.write_reg(0x0049, 1)       # erase_req = 1
+        mb.write_u32(0x0044, 0)       # flash_addr = 0
+        mb.write_u32(0x0046, erase_size) # flash_len = размер для стирания
+        mb.write_reg(0x004C, 1)       # erase_req = 1
         
         # КРИТИЧНО: Ждем, пока Measure Task увидит флаг и сменит статус на BUSY
         # Иначе мы прочитаем старый OK=0 до начала работы
         print("   Waiting for task to pick up request...")
         t_wait = time.time()
         while time.time() - t_wait < 2.0: # Ждем максимум 1 секунду
-            st = mb.read_reg(0x0047)
+            st = mb.read_reg(0x004A)
             if st == 1: # CV_ST_BUSY
                 break
             time.sleep(0.05)
@@ -162,7 +162,7 @@ def main():
         print(f"   Erase OK. Real Time: {erase_time:.2f}s | Avg per sector: {avg_erase_ms:.1f}ms")
         
         # Теперь устанавливаем реальную длину файла для проверки границ в CmdFunc15
-        mb.write_u32(0x0043, filesize) 
+        mb.write_u32(0x0046, filesize)
         
         # 4. Запись данных
         print(f"\n4. Writing chunks (chunk={args.chunk} bytes)...")
@@ -198,7 +198,7 @@ def main():
         # 5. Перезагрузка образа звука
         print("\n5. Reload Audio Image")
         reload_start = time.time()
-        mb.write_reg(0x0059, 1) # audio_reload_pending
+        mb.write_reg(0x005C, 1) # audio_reload_pending
         mb.wait_status_ok(timeout_sec=5)
         reload_time = time.time() - reload_start
         print(f"   Reload done. Time: {reload_time:.2f}s")
@@ -206,7 +206,7 @@ def main():
     finally:
         # 6. Разблокировка звука
         print("\n6. Unblock Sound")
-        mb.write_reg(0x0058, 0)
+        mb.write_reg(0x005B, 0)
         mb.close()
         
     total_time = time.time() - total_start_time
