@@ -41,7 +41,7 @@
   */
 /* Инклуды проекта - В ОДНОМ МЕСТЕ (агрегатор main_vector.h): Alert_vector.h,
    vector_config.h (ALERT_*), shared_types.h (Sns_Cfg_struct, Ble_telemetry,
-   Connected_device, sensors_status, enum ST_COMMON_ERR, BAT_LIM_1/2),
+   Ble_telemetry.Connected_device, sensors_status, enum ST_COMMON_ERR, BAT_LIM_1/2),
    main.h (SET_ON/SET_OFF(ALARM_LED_1/2)), vector_tick.h, vector_log.h,
    vector_macros.h (Vibro_On/Off), audio_player.h (audio_beep/audio_play_now/
    audio_stop/audio_is_busy), audio_ids.h (SND_*), tx_api.h (TX_DISABLE),
@@ -425,7 +425,7 @@ static struct
  * У газовой тревоги ДВА источника (автор: «где-то по порогам с Ависа, где-то
  * от сервера»), статус один: пока жив хотя бы один бит - статус активен,
  * локальный сброс порогов не гасит серверную тревогу и наоборот.             */
-#define ALERT_GAS_SRC_LOCAL   (0x01u)   /* Connected_device.StateErr & маска  */
+#define ALERT_GAS_SRC_LOCAL   (0x01u)   /* Ble_telemetry.Connected_device.StateErr & маска  */
 #define ALERT_GAS_SRC_SERVER  (0x02u)   /* сообщение/бит от сервера           */
 static uint8_t  s_gas_src;
 
@@ -1016,7 +1016,7 @@ static uint8_t utf8_put(char *dst, uint16_t left, uint16_t cp)
 /* ============================================================================
  *                          НЕПОДВИЖНОСТЬ (ТЗ автора)
  * ============================================================================ */
-
+#if CONFIG_LIS3DH
 /* Настройки из конфига (с подстановкой дефолтов, если поле нулевое - так
    старый конфиг во flash, где на месте новых полей лежали нули Reserve,
    получает рабочие значения).                                              */
@@ -1035,7 +1035,7 @@ static uint16_t immob_cfg(uint16_t field, uint16_t def)
    -Wunused-function). Как только появится второй источник движения (например,
    кнопка «я жив» или кадр от браслета) - guards снять, логика статуса от
    источника не зависит.                                                    */
-#if CONFIG_LIS3DH
+
 static void immob_on_motion(void)
 {
   s_im.last_motion_ms = VTICK_MS();
@@ -1059,7 +1059,7 @@ static void immob_on_motion(void)
     do{Sys_Cfg_Lock();CLEAR_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_IMMOBILITY);Sys_Cfg_Unlock();}while(0);
   }
 }
-#endif /* CONFIG_LIS3DH - источник события движения (акселерометр) */
+
 
 /* Инцидент на сервер: Motion.MOTION_BIT_INACTIVE + EventLog «Отсутствие
    активности» (0x10, Value 0x8000 - LoRa v4 п.4.8). Отправляем ОДИН раз на
@@ -1085,7 +1085,6 @@ static void immob_report_incident(void)
 }
 
 /* Секундная логика неподвижности.                                           */
-#if CONFIG_LIS3DH
 static void immob_tick_1s(void)
 {
   const SNS_CFG_Type_common *cfg = &Sns_Cfg_struct.Config_common;
@@ -1209,7 +1208,7 @@ static uint16_t alert_own_id(void)
 
 /* Локальная газовая тревога ПО ПОРОГАМ подключённого газоанализатора Avis
    (автор: «где-то по порогам с Ависа, где-то от сервера»). Источник - свод
-   ошибок/порогов каналов Connected_device.StateErr, который ведёт Ble_vector.c
+   ошибок/порогов каналов Ble_telemetry.Connected_device.StateErr, который ведёт Ble_vector.c
    из SUBDEV-пакета AVIS; тревожные биты - ALERT_GAS_THR_MASK (Порог 1/2/3,
    STEL, TWA; «превышение диапазона» намеренно не входит).
    Показания учитываются, только пока AVIS на связи (gas_online + свежесть
@@ -1228,7 +1227,7 @@ static void gas_local_tick(void)
     uint8_t i;
     for (i = 0u; i < (uint8_t)COUNT_CHAN; i++)
     {
-      const SNS_DevChan_Type *ch = &Connected_device.Sensor[i];
+      const SNS_DevChan_Type *ch = &Ble_telemetry.Connected_device.Sensor[i];
       if (ch->channel == 0xFFu) { continue; }   /* канал отсутствует */
       if ((ch->StateErr & (uint32_t)ALERT_GAS_THR_MASK) != 0u) { thr = 1u; }
       if ((ch->StateErr & ((uint32_t)1u << ST_BIT_SENSOR_FAILED)) != 0u) { fail = 1u; }

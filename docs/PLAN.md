@@ -126,19 +126,19 @@ UART-роли (как задумано):
 * **Блокировка звука `BLOCK_SOUND` (бит 0 `State`)** — один физический бит,
   собранный как OR двух источников (владелец — `audio_player.c`,
   API `audio_sound_block_*`):
-  - `manual` — регистр `0x0058` (`sys_state.block_sound`): мастер ставит и
+  - `manual` — регистр `0x005B` (`sys_state.block_sound`): мастер ставит и
     снимает. Запись регистра идёт в Receiver Task и только пишет зеркало;
     сама защёлка применяется в `Command_vector_ExecutePendingActions()`
     (Measure Task, проход 50 мс), в начале функции — до гейтов
     `audio_is_busy()`/pending. Задержка применения ≤50 мс. Идемпотентность
     обеспечивает геттер `audio_sound_block_manual_state()`: без сверки
     `audio_sound_block_manual(0)` каждый проход снимал бы защёлку кнопки.
-    Снятие мастером (`0x0058 = 0`) очищает и `manual`, и `ack`;
+    Снятие мастером (`0x005B = 0`) очищает и `manual`, и `ack`;
   - `ack` — нажатие любой кнопки во время звукового оповещения
     (`Alert_ButtonSoundMute()` из `decode_button`); снимается в `seq_halt()`,
     когда оповещение завершилось или сменило приоритет.
   Автоматической блокировки «на время обмена с flash» НЕТ: мастер сам ставит
-  `0x0058 = 1` перед записью (`0x0E`/`0x0F`/стирание) и снимает после.
+  `0x005B = 1` перед записью (`0x0E`/`0x0F`/стирание) и снимает после.
   Пока бит поднят, плеер НЕ читает клипы образа из внешней flash; аварийный
   писк `audio_beep()` из внутренней flash остаётся слышимым. Прямой
   `SET/CLEAR_STATUS_COMMON_BIT(BLOCK_SOUND)` запрещён. RMW слова `State` —
@@ -147,7 +147,7 @@ UART-роли (как задумано):
   `audio_sound_block_reset()`: в конфиге бит мог «залипнуть». Тот же сброс
   делает таймер неактивности обмена 30 с (`TIMER_RTC_DATA_EXCHANGE_END`,
   взводится ISR UART5 на каждый принятый байт) — страховка на случай, если
-  мастер пропал и не снял `0x0058`.
+  мастер пропал и не снял `0x005B`.
 
 ---
 
@@ -348,7 +348,7 @@ Measure Task (1 с): Vector_Run_Measure() --> измерения + Ble_Run(); Lo
 * [x] учёт `ST_COMMON_BIT_BLOCK_SOUND`: единый бит из двух источников
       (`manual`/`ack`), гейт плеера `ap_sound_blocked()`, API
       `audio_sound_block_*`, кнопка `Alert_ButtonSoundMute()`, применение
-      `0x0058` в `Command_vector_ExecutePendingActions()` (раздел 3)
+      `0x005B` в `Command_vector_ExecutePendingActions()` (раздел 3)
 * [ ] учёт `BLOCK_SOUND_LIMIT_CALIB`, `DATA_EXCHANGE`,
       `TURN_ON_BLE/LORA/GPS/GSM`, `TURN_OFF`
 * [ ] приоритеты: аварийный статус важнее информационного (очередь звуков)
@@ -363,15 +363,49 @@ Measure Task (1 с): Vector_Run_Measure() --> измерения + Ble_Run(); Lo
 * [x] основа меню: машина экранов `screen_t` (Start/HeadMain/Measurements/
       Menu/TestSound — по имеющимся экспортам SquareLine), `Menu_GoTo`,
       авто-возврат на главный по `TIMER_RTC_MAIN_RESET`, `dirty_data` → `SaveConfig=1`;
-      отрисовка — weak `Menu_Draw()` (подставит LVGL-порт).  по замечаниям
+      отрисовка — `Menu_Draw()` (реализован: `LCD_Fill_Template` + покранный
+      switch в `Menu_vector.c`, слой — `TFT_indicator.c`). По замечаниям
       автора: хук `Menu_EnterScreen()` УДАЛЁН (п.1 — как `LCD_Fill_Template`
       в Avis, экран перерисовывается целиком каждый цикл, `lv_screen_load`
       порт сделает внутри `Menu_Draw()` при смене screen); приоритет жестов
       ПОСТОЯННЫЙ B1>B2>B3 (п.3); `Menu_Run()` переехал из Measure Task в поток
       LVGL Task по `timer.flag_100ms` через `Vector_Run_Indication()` — аналог
-      `indication_task_function` из Avis_main.c (п.5). Состав экранов/пунктов/
-      статусов ещё не определён (автор) — расширяется в `Menu_vector.h` +
-      `menu_navigate()`
+      `indication_task_function` из Avis_main.c (п.5)
+* [x] **экраны меню реализованы** (`Menu_vector.c` + `TFT_indicator.c`):
+      главное меню из трёх пунктов (Информация / Настройка / Контроль
+      подключенного оборудования), `SCREEN_INFO_DEVICE` (страницы),
+      `SCREEN_SETTING` (Дата / Время / Язык, значения справа),
+      `SCREEN_SETTING_DATE`/`_TIME` (разряды по `Setting_data_time` Avis:
+      `dt_inc`/`dt_normalize`, `mktime` → `working_hours`, `dirty_data`),
+      `SCREEN_SETTING_LANGUAGE` (язык / «Сохранить» / «Отмена», подсветка
+      позиции), `SCREEN_CONNECT_DEVICE` (4 типа; «Маяки» — одна строка),
+      `SCREEN_CONNECT_DEVICE_LIST` (номер + MAC, окно 3 строки с прокруткой,
+      ГА=1 / СИЗ=7 / Браслет=1 / Маяки=16) и `SCREEN_CONNECT_DEVICE_MAC`
+      (окно «Новый»/«Назад», только СИЗ/браслет, `mac_is_valid`: адрес не
+      целиком `0x00` и не целиком `0xFF`)
+* [x] роли кнопок: Button1 — вход/подтверждение/назад; Button3 (левая) —
+      вверх/назад; Button2 (правая) — вниз/вперёд и включение/выключение
+      прибора (LONG); обмен `g2`/`g3` выполнен в ветках явно
+* [x] единый циклический шаг `menu_step(cur, base, count, dir)`: `count` —
+      ЧИСЛО элементов (границы вычисляются внутри), заменил
+      `scroll_down`/`scroll_up` (удалены) во всех списках меню
+* [x] из `Menu_vector.c` удалены все вызовы `LOG_*` (13 мест)
+* [x] окно языка без мигания: `LCD_Language(lang, rank)` — подсветка
+      выбранной позиции; в `ui_update_input_panel_head_enter` добавлен сброс
+      перекраски `ui_LabelSetEnter` для окон с разрядом и без него
+* [x] переводы: `Core/translations/{ru-RU,en-GB}.yml` — строка «Контроль
+      подключенного оборудования» (en: «Connected equipment control»)
+* [ ] регенерировать `Core/ui/lv_i18n/*` (`Core\update_lang.bat`) и
+      пересобрать — до генерации новые строки перевода не активны
+* [ ] пункт 4 главного меню «Журнал событий» — экран не создан
+      (`item_screens[3] = SCREEN_MENU`)
+* [ ] реальный сканер MAC и таблица адресов: `LCD_MacScan`/`LCD_MacStore` —
+      заглушки; таблица 10 Б × 32 в CONFIG — вместе с конфигуратором (п.65/66)
+* [ ] экраны `SCREEN_VOICE_MESSAGE`/`SCREEN_TEXT_MESSAGE` — отрисовки нет
+      (`default` в `Menu_Draw`)
+* [ ] проверка меню на железе: навигация, прокрутка списков, ввод
+      даты/времени/языка, длины строк и шрифты (в т.ч. EN-заголовок),
+      `SaveConfig` по `dirty_data`
 * [ ] `button_sos` — зафиксировать, что это та же BUTTON1
 * [ ] `VECTOR_AUDIO_DEMO_KEYS 0` — демо-кнопки отдаются рабочему коду (сейчас демо
       плеера и `Menu_vector` читают одни и те же `button1/2/3`: при включённом демо
@@ -432,7 +466,7 @@ Measure Task (1 с): Vector_Run_Measure() --> измерения + Ble_Run(); Lo
 | Перенос с AT32 | **HAL внутри библиотек не используем**: весь HAL спрятан в макросы `main.h` (USER CODE EM) — `I2C_Master_Transmit/Receive/Mem_*`, `I2C_OK`, `i2c_status_type`, `I2C_IsBusy/I2C_ReConfig`, `SPI_Transmit[_DMA]/SPI_Abort/SPI_OK`, `GPIO_WritePin/PIN_SET/PIN_RESET`, `usart_init → Uart_SetBaudrate`. Поэтому `lis3dh.c`, `bme280_com.c`, `MAX17048.c`, `Gps.c` остались вашими (отличаются только строкой include); HAL виден лишь в `vector_macros.c`, в колбэках (`HAL_SPI_TxCpltCallback` в `LCD_platform.c`) и в сгенерированном кубом коде. `EXINT->polcfg1/2` → `LL_EXTI_*Trig_0_31` |
 | Экран | ST7789P3 **172×320** (`CONFIG_MODEL_LCD 0`), SPI2 8 бит + GPDMA1 Ch8 (Normal), кадр уходит `LCD_writeBulk()` → колбэк DMA → `lv_display_flush_ready`. Байты RGB565 меняются местами (`VECTOR_LCD_SWAP_RGB565`). `HAL_SPI_ErrorCallback` не занимаем (он уже у `spiflash.c`) — залипание порта лечим таймаутом ожидания, всё видно в `lcd_status` |
 | Датчики | I2C1: BME280 (0x76), LIS3DH (0x19), MAX17048 (0x36). Владелец шины — `Measure Task` (`main_vector.c`), чтение раз в секунду (`timer.flag_1s`). Значения → только `Sns_Cfg_struct.Config_common` (в `sensors_status` — счётчики диагностики). Поворот экрана: `ACCEL_INT` (PC11) → только флаг → `lis3dh_update_all()` в потоке → `TFT_Rotation()` |
-| Данные прибора | Экземпляры `Sns_Cfg_struct`, `Cfg_structdef_read`, `tempsensor_calib`, `sys_state.power` определены в `main_vector.c` (стандартный паттерн_main.c). Калибровка температуры выключена (`VECTOR_BME_CALIBRATION 0`): `flash_write_calibration_safe()` в проекте нет |
+| Данные прибора | Экземпляры `Sns_Cfg_struct`, `Cfg_structdef_read`, `sys_state.power` определены в `main_vector.c` (стандартный паттерн_main.c). Калибровка BME280 (`Sns_Cfg_struct.Config_tempcal`: эталоны и поправки температуры/давления) сохраняется в конфиге; сам механизм расчёта выключен (`VECTOR_BME_CALIBRATION 0`) |
 | i18n | Переводы в `Core/translations/*.yml` (ru-RU, en-GB), генерация `Core/update_lang.bat` → `Core/ui/lv_i18n/*`; в UI текст через `_("ключ")`. Описание — `docs/LVGL.md` |
 | Таймеры прибора | Схема автора из Avis оставлена — она рабочая и одинаковая на всех приборах, переводить на `tx_timer` смысла нет: TIM3 1 кГц → `Timer_Tick_1ms()` (декремент `countdown_time[]`, флаги `timer.flag_1ms/10ms/100ms/1s`, счётчики кнопок, таймауты кадров UART), RTC wakeup 1 с → `Timer_Tick_1s()` (декремент `countdown_time_rtc[]`, `working_hours`). Всё обслуживание переехало из `main.c`/`stm32u5xx_it.c` в `main_vector.c` — в CubeMX-файлах осталось по одной строке вызова. Экземпляры `volatile` (пишет ISR, читают потоки). Макросы `START/TEST/RESET/END_TIMER[_RTC]` прежние, из `shared_macros.h` |
 | Борд-инит | `vector_board.[ch]` удалён: тело (`SRAM4`, заморозка `TIM6` под отладчиком, `SD_MODE`, `sf_probe`, `audio_selftest`) переехало в `Vector_Run_Board_Init()` в `main_vector.c` — вне `#if VECTOR_TASKS_ENABLE`, чтобы работало всегда |
@@ -580,10 +614,15 @@ Measure Task (1 с): Vector_Run_Measure() --> измерения + Ble_Run(); Lo
     лога. До включения LoRa: перенести `USART_LORA` на свободный порт (USART1 занят GPS) или убрать лог с UART4.
 28. **SPI2 = 80 МГц** (Baud Rate Prescaler 2 при PCLK1 160 МГц) — выше допустимого для ST7789P3 (~62.5 МГц на запись).
     Поставить в кубе /4 или /8, иначе возможны битые пиксели и зависания `LCD_writeBulk`.
-29. `TFT_indicator.c` (2783 строки индикации Avis) выключен (`CONFIG_TYPE_LCD_TFT == 2`, макрос объединён автором: 0 = выкл, 1 = драйвер панели, 2 = слой Avis) и без переноса не соберётся:
-    нужны `SNS_CFG_Type`, `CALIB_CFG`, `COUNT_CHAN`, значения `DEVICE_NUMBER` (Device2/Device3_Pro) и функции Avis
-    (`Avis_Run_Temp`, `DisplayIndication`, `Button_Run`). Из `TFT.h` он больше не включается — драйвер панели от слоя
-    индикации не зависит.
+29. **[частично закрыт]** `TFT_indicator.c` перенесён на модель данных VECTOR и
+    КОМПИЛИРУЕТСЯ: в файле `#if (CONFIG_TYPE_LCD_TFT == 1)`, в
+    `config_device.h` — `CONFIG_TYPE_LCD_TFT = 1`. Комментарий самого макроса
+    в `config_device.h` при этом устарел (говорит «2 = слой Avis,
+    `TFT_indicator.c` только при ==2») — привести в соответствие, чтобы не
+    путать при следующей правке конфигурации. Из `TFT.h` слой индикации
+    больше не включается (драйвер панели от него не зависит). Осталось:
+    проверить отрисовку и шрифты на железе (§5 этап 4) и убрать локальную
+    копию `channel_cfg_t` в пользу общего типа (п.51).
 30. **[частично закрыт]** Графика не воспроизводится из git: UI SquareLine Studio теперь В РЕПОЗИТОРИИ —
     `Drivers/ui_Vector/` (`.gitignore`: `/Drivers/*` + `!/Drivers/ui_Vector/` — рабочий вариант исключения),
     include path `../Drivers/ui_Vector` добавлен в `.cproject` (без него сборка падала:
@@ -1663,7 +1702,7 @@ Measure Task (1 с): Vector_Run_Measure() --> измерения + Ble_Run(); Lo
       `[FLASH_ADDRESS_START_BOOTLOADER, FLASH_ADDRESS_STOP_BOOTLOADER)` и
       объявленная длина `flash_len` (64-битная арифметика, без переполнения
       `u32`). Запись синхронная в Receiver Task; `int_write_pending` виден
-      мастеру (`0x004E`), занятость -> `CV_ST_BUSY` + exception 0x06.
+      мастеру (`0x0051`), занятость -> `CV_ST_BUSY` + exception 0x06.
       Карта rc: `0 -> CV_ST_OK`, `-1 -> CV_ST_PROT`, `-2 -> CV_ST_VERIFY`,
       `-3 -> CV_ST_ADDR`, `-4 -> CV_ST_IO`; `boot_flash_status` — в лог.
       Эхо 6 байт отдаётся ТОЛЬКО при успехе: на любую ошибку — Modbus
@@ -1677,7 +1716,7 @@ Measure Task (1 с): Vector_Run_Measure() --> измерения + Ble_Run(); Lo
     - **Блокировка звука**: бит `State` собирается как OR трёх источников
       (`exchange`/`manual`/`ack`) в `audio_player.c`; RMW — под `TX_DISABLE`
       (слово `State` пишет и ISR UART5; `Sys_Cfg_Lock` в `reg_set` уже
-      захвачен при 0x10 — вложенный захват запрещён). Регистр `0x0058`
+      захвачен при 0x10 — вложенный захват запрещён). Регистр `0x005B`
       (`hold_write`) вызывает `audio_sound_block_manual()`; кнопка —
       `Alert_ButtonSoundMute()` из `decode_button` (только при активном
       звуковом оповещении, жест меню не съедается); `seq_halt()` снимает
@@ -1695,3 +1734,19 @@ Measure Task (1 с): Vector_Run_Measure() --> измерения + Ble_Run(); Lo
       появления бутлоадера и переноса приложения на `0x08005000`. На железе
       `0x0E` в этой конфигурации не проверялся; `0x0F` проверяется
       `tools/send_frames.py`/`verify_registers.py`.
+
+68. **Меню: открытые пункты** (что уже сделано — §5 этап 4):
+    (а) `Core/translations/*.yml` обновлены, но `Core/ui/lv_i18n/*` НЕ
+    перегенерирован: до `Core\update_lang.bat` новые строки (в т.ч.
+    «Контроль подключенного оборудования» → «Connected equipment control»)
+    в прошивке не активны;
+    (б) пункт 4 главного меню «Журнал событий» не имеет экрана
+    (`item_screens[3] = SCREEN_MENU` — вход остаётся на месте);
+    (в) `LCD_MacScan`/`LCD_MacStore` — заглушки (нули/пусто), таблицы
+    «MAC+DevType+Param+ShortID» 10 Б × 32 в CONFIG нет (задел вместе с
+    конфигуратором, п.65/66);
+    (г) `SCREEN_VOICE_MESSAGE`/`SCREEN_TEXT_MESSAGE` есть в `screen_t`, но
+    отрисовки нет (попадают в `default` `Menu_Draw`);
+    (д) на железе не проверено: навигация по всем экранам, окно/курсор
+    списка устройств, ввод даты/времени/языка, длины строк и шрифты
+    (особенно EN-заголовок), `SaveConfig` по `dirty_data`.

@@ -55,8 +55,8 @@ SLAVE = 100
 # the 4 failing requests (as read/func frames)
 tests = [
     ("hole 0x0000",   frame(SLAVE, 0x03, 0x0000, 1)),
-    ("deveui 0x0036", frame(SLAVE, 0x03, 0x0036, 4)),
-    ("hole 0x003A",   frame(SLAVE, 0x03, 0x003A, 1)),
+    ("deveui 0x0039", frame(SLAVE, 0x03, 0x0039, 4)),
+    ("hole 0x003D",   frame(SLAVE, 0x03, 0x003D, 1)),
     ("bad fn 0x08",   frame(SLAVE, 0x08, 0x0001, 1)),
 ]
 

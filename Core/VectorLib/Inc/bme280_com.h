@@ -24,6 +24,7 @@ extern int8_t bme280_init_com(void);
 extern int8_t bme280_measure(void);  /* 0 = данные обновлены (пишет в sensors_status; pSnsCfg не используется), 1 = не готово, <0 = ошибка */
 #if VECTOR_BME_CALIBRATION
 extern void Calib_bme280_Temp(float temperature);
+extern void Calib_bme280_Pressure(float pressure);
 #endif
 
 #endif /* USER_AVIS_LIB_INC_BME280_COM_H_ */

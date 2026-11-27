@@ -33,18 +33,18 @@ if s2 != s:
 else:
     print("[=] send_frames.py: pause already >=120ms")
 
-# 2. verify_registers.py: remove 0x001F from hole list
+# 2. verify_registers.py: hole list под актуальную карту
 v = rd(VR)
 # Pattern: for a in (0x0000, 0x001F, 0x003A, 0x003F, 0x0059, 0x00FF, 0x0F00):
 v2 = v.replace(
     "(0x0000, 0x001F, 0x003A, 0x003F, 0x0059, 0x00FF, 0x0F00)",
-    "(0x0000, 0x003A, 0x003F, 0x0059, 0x00FF, 0x0F00)"
+    "(0x0000, 0x003D, 0x005D, 0x0070, 0x00FF, 0x0F00)"
 )
 if v2 != v:
     wr(VR, v2)
-    print("[+] verify_registers.py: removed 0x001F from hole list")
+    print("[+] verify_registers.py: hole list updated")
 else:
-    print("[=] verify_registers.py: 0x001F already not in hole list")
+    print("[=] verify_registers.py: hole list already current")
 
 print("")
 print("Re-run:")

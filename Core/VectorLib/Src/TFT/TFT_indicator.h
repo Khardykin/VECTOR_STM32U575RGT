@@ -40,14 +40,14 @@ enum {
 	ROLLER_SOS,
 	ROLLER_SOS_ON,
 	ROLLER_SOS_OFF,
+	ROLLER_LANGUAGE,
 	ROLLER_END
 };
 
 enum {
 	ROLLER_HEAD_NEXT = 0,
 	ROLLER_HEAD_SAVE,
-	ROLLER_HEAD_WAIT,
-	ROLLER_HEAD_LANGUAGE,
+	ROLLER_HEAD_NEW,		/* «Новый» / «Назад» (окно подтверждения MAC) */
 	ROLLER_HEAD_END
 };
 
@@ -107,6 +107,16 @@ typedef struct {
     uint8_t rotation;
     uint8_t rotation_old;
     uint8_t total_info_pages;
+    uint8_t total_device_rows;   /* строк в текущем списке устройств
+                                    (LCD_SubMenuDeviceList); предел курсора
+                                    state_submenu в menu_navigate - аналог
+                                    total_info_pages для INFO */
+    uint8_t device_win_start;    /* первая строка окна списка устройств: окно
+                                    следует за курсором только при выходе за
+                                    границу (вниз - курсор внизу, вверх - вверху) */
+    uint8_t total_setting_rows;  /* пунктов в меню настроек (LCD_SubMenuSetting);
+                                    предел курсора state_submenu в menu_navigate -
+                                    аналог total_info_pages/total_device_rows */
 } lcd_system_state_t;
 
 typedef struct {
@@ -139,6 +149,22 @@ extern void LCD_Menu(uint8_t num);
 extern void LCD_SubMenu_Single(uint8_t num, uint16_t roller);
 extern void LCD_SubMenuInfo(SNS_CFG *pSnsCfg, uint8_t num);
 extern void LCD_SubMenuSetting(SNS_CFG *pSnsCfg, uint8_t num);
+extern void LCD_SubMenuConnect(SNS_CFG *pSnsCfg, uint8_t num);
+/* Список устройств выбранного типа (SCREEN_CONNECT_DEVICE_LIST): dev - тип
+   (0..3, num_connect_device[]), num - курсор строки (state_submenu). Считает
+   и публикует lcd_sys.total_device_rows для навигации. */
+extern void LCD_SubMenuDeviceList(uint8_t dev, uint8_t num);
+/* Всплывающее окно подтверждения MAC (SCREEN_CONNECT_DEVICE_MAC): читает MAC
+   сканером интерфейса (LCD_MacScan) и показывает его в панели ввода.
+   btn - выбранная кнопка (0 = «Новый», 1 = «Назад»). */
+extern void LCD_MacInput(uint8_t btn);
+/* MAC, считанный с интерфейса связи (сканер пока не реализован - нули). */
+extern void LCD_MacScan(uint8_t *mac);
+/* Сохранить MAC в таблицу используемых адресов (заглушка: таблицы пока нет). */
+extern void LCD_MacStore(uint8_t dev, uint8_t idx, const uint8_t mac[6]);
+/* Окно выбора языка (SCREEN_SETTING_LANGUAGE): lang - RUS/EN, rank - 0 поле
+   языка, 1 «Сохранить» (Ok), 2 «Отмена» (Back); выбранная позиция подсвечена. */
+extern void LCD_Language(uint8_t lang, uint8_t rank);
 
 //===========================================================================================================================
 extern void LCD_Measure(uint8_t panel, uint8_t mode, const char *value, const char *name, const char *units);

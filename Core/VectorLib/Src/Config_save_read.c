@@ -1,7 +1,8 @@
 /*
  * Config_save_read.c - конфигурация прибора и КОЛЬЦЕВОЙ журнал событий v2
  * (LOG_FORMAT.md): слот 40 байт (заголовок 12 Б + payload 28 Б), 102 слота
- * в секторе, кольцо 52224 записи = 2 МБ; RAM-очередь 16×40 Б со снимком НА
+ * в секторе, кольцо LOG_RING_SLOTS = 32767 слотов (phys = ptr mod 32767);
+ * RAM-очередь 16×40 Б со снимком НА
  * МОМЕНТ СОБЫТИЯ (§6) - писатель (Vector_RunFlashMemory, 50 мс) переносит
  * её во flash: program под звуком разрешён, erase только в окно тишины,
  * LOG_PTR - один раз на пачку. Чтение по номеру (log_read) и поиск по
@@ -303,12 +304,13 @@ uint8_t read_param(uint8_t * RamData, uint16_t len, uint32_t addr)
 //===========================================================================================================================
 // КОЛЬЦЕВОЙ ЖУРНАЛ v2 (LOG_FORMAT.md): слот 40 байт (заголовок 12 Б +
 // payload 28 Б), 102 слота в секторе 4 КБ (хвост 16 Б не используется),
-// кольцо 52224 записи = 2 МБ (SF_LOG_BASE..SF_LOG_PTR_BASE). Геометрия и
+// кольцо LOG_RING_SLOTS = 32767 слотов (phys = ptr mod 32767), область
+// 2 МБ (SF_LOG_BASE..SF_LOG_PTR_BASE). Геометрия и
 // очередь - static inline в Config_save_read.h: тот же код исполняет
 // хост-тест tools/test_logq/ (регрессия арифметики кольца и FIFO).
 // Указатели CurrentAddrFile/BegginAddrFile монотонные u32 (в
 // SNS_CFG.Config_archive + зеркало-кольцо SF_LOG_PTR), физическая позиция -
-// log_slot_addr_v2() (phys = ptr mod 52224). Доступный диапазон чтения:
+// log_slot_addr_v2() (phys = ptr mod 32767). Доступный диапазон чтения:
 // [BegginAddrFile, CurrentAddrFile).
 // ПЕРЕПОЛНЕНИЕ: на границе сектора (log_erase_decision): кольцо полное ->
 // стирание сектора + сдвиг начала на 102 записи; слот не пуст (мусор старого
@@ -835,10 +837,22 @@ void DefaultConfig(SNS_CFG *pSnsCfg)
 	pSnsCfg->Config_common.Devices_Expected       = ALERT_DEVICES_EXPECTED_DEF;
 	pSnsCfg->Config_common.Alert_Flags            = ALERT_CFG_IMMOB_SOUND;
 	//----------------------------------------------------------------------------
+	// Калибровка BME280: поправки живут в SNS_CFG (Config_tempcal). При первом
+	// пуске/сбросе к заводским калибровка не выполнялась - все поля нулевые.
+	memset(&pSnsCfg->Config_tempcal, 0, sizeof(pSnsCfg->Config_tempcal));
+	//----------------------------------------------------------------------------
+	// BLE-модуль (SNS_Ble_Type, вариант C): глобальные параметры + таблица
+	// слотов. Таблица по умолчанию пустая - заполняется конфигуратором
+	// (MACSET), поэтому все записи нулевые, slot_count = 0.
+	pSnsCfg->Config_ble.poll_period_s = 5u;		// MSDGETALL каждые 5 с (спека v1)
+	pSnsCfg->Config_ble.adv_power     = 8u;		// ADVPOWER по умолчанию (Ble_Init)
+	pSnsCfg->Config_ble.slot_count    = 0u;
+	memset(pSnsCfg->Config_ble.slot, 0, sizeof(pSnsCfg->Config_ble.slot));
+	//----------------------------------------------------------------------------
 	// Настройка Lora
 #if CONFIG_LORA
 	Lora_Cfg_ApplyDefaults(pSnsCfg);
-	pSnsCfg->Config_common.PeriodTimeLora |= TIME_RTC_LORA_DATA_SET;			// Период сообщений
-	pSnsCfg->Config_common.PeriodTimeLora |= (TIME_RTC_LORA_DATA_SET<<8)/3;	// Период аварийный сообщ
+	pSnsCfg->Config_lora.PeriodTimeLora |= TIME_RTC_LORA_DATA_SET;			// Период сообщений
+	pSnsCfg->Config_lora.PeriodTimeLora |= (TIME_RTC_LORA_DATA_SET<<8)/3;	// Период аварийный сообщ
 #endif
 }

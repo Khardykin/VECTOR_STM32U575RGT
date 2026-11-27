@@ -6,7 +6,7 @@ send_frames.py - test Modbus frames for Command_vector register map.
   py tools/send_frames.py COM4                 # print AND send, show answers
   py tools/send_frames.py COM4 --write         # also test write/restore (safe regs)
   py tools/send_frames.py COM4 --broadcast     # use broadcast address 0 (write only)
-  py tools/send_frames.py COM4 --slave 100     # custom slave address
+  py tools/send_frames.py COM4 --slave 7       # custom slave address (default 0)
   py tools/send_frames.py                      # print hex frames only (no sending)
 """
 import struct, sys, time
@@ -81,6 +81,22 @@ def xfer(ser, frame, idle_ms=15, total_ms=300):
     return bytes(buf), t_first, (time.time() - t0) * 1000.0
 
 
+# Тестовая запись MAC в таблицу Config_ble (SNS_Ble_Type, слот 0).
+# Раскладка (байтовое окно, пара байт регистра - big-endian):
+#   0x0100        poll_period_s (2 Б)
+#   0x0101        adv_power (старший байт) + slot_count (младший)
+#   0x0102..0104  slot[0].mac_addr[0..5]  (байты 4..9)
+#   0x0105        slot[0].type (старший байт) + slot[1].mac_addr[0] (младший)
+# Без save_config (0x004D) таблица живёт только в RAM до перезагрузки.
+TEST_MAC = (0x11, 0x22, 0x33, 0x44, 0x55, 0x66)
+TEST_DEV_TYPE = 1       # connect_dev_type_t: CONNECT_DEV_BEACON
+
+
+def mac_regs(mac):
+    """MAC[6] -> три регистра по два байта (big-endian)."""
+    return [(mac[0] << 8) | mac[1], (mac[2] << 8) | mac[3], (mac[4] << 8) | mac[5]]
+
+
 def make_frame_log_read(slave, ptr=0, cnt=4):
     """Кадр 0x0C: 10 байт = [slave, 0x0C, ptr(4B BE), cnt(2B BE)] + CRC."""
     import struct
@@ -93,20 +109,29 @@ def make_cases(slave):
     cases = [
         ("link: hole 0x0000",            rd(0x03, 0x0000, 1, slave),  "exc 02"),
         ("com block1 0x0001 x30",        rd(0x03, 0x0001, 30, slave), "60 data bytes"),
-        ("com block2 0x0020 x26",        rd(0x03, 0x0020, 26, slave), "52 data bytes"),
-        ("com block3 0x0040 x25",        rd(0x03, 0x0040, 25, slave), "50 data bytes, flags=0"),
+        ("com block2 0x0020 x17",        rd(0x03, 0x0020, 17, slave), "34 data bytes"),
+        ("com block3 0x0043 x25",        rd(0x03, 0x0043, 25, slave), "50 data bytes, flags=0"),
         ("Build_type 0x0001",            rd(0x03, 0x0001, 1, slave),  "build id"),
         ("working_hours 0x0020 x2",      rd(0x03, 0x0020, 2, slave),  "u32 Lo/Hi, ticks up"),
         ("archive ptrs 0x0026 x4",       rd(0x03, 0x0026, 4, slave),  "Beggin/Current"),
-        ("appkey 0x002E x8",             rd(0x03, 0x002E, 8, slave),  "16 bytes"),
-        ("deveui 0x0036 x4",             rd(0x03, 0x0036, 4, slave),  "8 bytes"),
-        ("in_map ALL 0x0001 x44",        rd(0x04, 0x0001, 44, slave), "88 data bytes"),
+        ("temp calib 0x002B x3",         rd(0x03, 0x002B, 3, slave),  "temp, flag_temp"),
+        ("press calib 0x002E x3",        rd(0x03, 0x002E, 3, slave),  "pressure, flag_pressure"),
+        ("appkey 0x0031 x8",             rd(0x03, 0x0031, 8, slave),  "16 bytes"),
+        ("deveui 0x0039 x4",             rd(0x03, 0x0039, 4, slave),  "8 bytes"),
+        ("ble cfg 0x0100 x8",            rd(0x03, 0x0100, 8, slave),  "poll/adv/slots + slots"),
+        ("ble cfg 0x0100 x93",           rd(0x03, 0x0100, 93, slave), "186 bytes (SNS_Ble_Type)"),
+        ("in_map sensors 0x0001 x38",    rd(0x04, 0x0001, 38, slave), "0x0001..0x0026"),
+        ("in_map AVIS 0x0100 x8",        rd(0x04, 0x0100, 8, slave),  "Connected_device"),
+        ("in_map BLE tel 0x0108 x75",    rd(0x04, 0x0108, 75, slave), "0x0108..0x0152"),
+        ("in_map hole 0x0027",           rd(0x04, 0x0027, 1, slave),  "exc 02 (0x04 only in_map)"),
+        ("in_map holding 0x0043",        rd(0x04, 0x0043, 1, slave),  "exc 02 (strict tables)"),
         ("sensors T/H/P 0x0007 x6",      rd(0x04, 0x0007, 6, slave),  "3 floats"),
         ("battery 0x0005 x2",            rd(0x04, 0x0005, 2, slave),  "percent, mV"),
-        ("counters 0x0015 x16",          rd(0x04, 0x0015, 16, slave), "8 x u32"),
-        ("hole 0x001F",                  rd(0x03, 0x001F, 1, slave),  "exc 02"),
-        ("hole 0x003A",                  rd(0x03, 0x003A, 1, slave),  "exc 02"),
-        ("hole 0x0059",                  rd(0x03, 0x0059, 1, slave),  "exc 02"),
+        ("counters 0x0017 x16",          rd(0x04, 0x0017, 16, slave), "8 x u32"),
+        ("hole 0x003D",                  rd(0x03, 0x003D, 1, slave),  "exc 02"),
+        ("hole 0x005D",                  rd(0x03, 0x005D, 1, slave),  "exc 02"),
+        ("hole 0x0070",                  rd(0x03, 0x0070, 1, slave),  "exc 02"),
+        ("hole 0x015D",                  rd(0x03, 0x015D, 1, slave),  "exc 02 (past Config_ble)"),
         ("hole 0x0F00",                  rd(0x03, 0x0F00, 1, slave),  "exc 02"),
         ("bad function 0x08",            rd(0x08, 0x0001, 1, slave),  "exc 01"),
         ("log read ptr0 x4",             make_frame_log_read(slave, 0, 4),  "expect: 3 + cnt*40 + 2 bytes"),
@@ -119,6 +144,11 @@ def make_cases(slave):
         ("read back 0x000D",             rd(0x03, 0x000D, 1, slave),  "100"),
         ("wr16 Immobility 0x0019 x3",    wr16(0x0019, [1, 60, 30], slave), "echo 6 bytes"),
         ("read back 0x0019 x3",          rd(0x03, 0x0019, 3, slave),  "1, 60, 30"),
+        # --- тестовая MAC-таблица Config_ble (слот 0, без save_config) -------
+        ("wr adv/slots 0x0101",          wr16(0x0101, [(8 << 8) | 1], slave), "adv_power=8, slot_count=1"),
+        ("wr MAC slot0 0x0102 x3",       wr16(0x0102, mac_regs(TEST_MAC), slave), "11:22:33:44:55:66"),
+        ("wr type slot0 0x0105",         wr16(0x0105, [TEST_DEV_TYPE << 8], slave), "type=CONNECT_DEV_BEACON"),
+        ("read back 0x0101 x5",          rd(0x03, 0x0101, 5, slave),  "0801 1122 3344 5566 0300"),
     ]
     
     return cases, write_cases
@@ -129,7 +159,7 @@ def main():
     broadcast = "--broadcast" in args
     
     # Parse --slave N
-    slave = 100  # default
+    slave = 0  # default (broadcast; прибор принимает 0x00 и отвечает)
     if "--slave" in args:
         idx = args.index("--slave")
         if idx + 1 < len(args):
@@ -161,6 +191,9 @@ def main():
         # byte.  With timeout=0.05 every read(1) could block up to 50 ms.
         ser = serial.Serial(port, 115200, timeout=0.005)
         print("port=%s 115200 8N1 slave=%d\n" % (port, slave))
+    else:
+        print("PRINT-ONLY: no COM port given - frames NOT sent.")
+        print("            To write: py tools/send_frames.py COMx --write\n")
 
     for name, frame, expect in cases:
         # Verify TX CRC

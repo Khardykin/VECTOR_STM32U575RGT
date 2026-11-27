@@ -15,7 +15,7 @@
   *            2) любой жест перезапускает TIMER_RTC_MAIN_RESET - авто-возврат
   *               на SCREEN_MAIN;
   *            3) switch(menu_status.screen) - навигация: Button1 вход/назад,
-  *               Button2 вниз/инкремент, Button3 вверх/декремент; состав
+  *               Button3 (левая) вверх/назад, Button2 (правая) вниз/вперёд; состав
   *               экранов и пунктов определит автор - пока каркас на имеющихся
   *               экранах SquareLine (см. menu_screens[]);
   *            3a) SCREEN_START - заставка/прогрев (указание автора): работает
@@ -70,6 +70,19 @@ volatile menu_status_t menu_status = {0};
    её раз в секунду по TIMER_RTC_DISP_FLASHING_CHARGE. Сейчас фазу ест
    LCD_Battery («зарядка»), дальше - ротация ошибок LCD_UpdateErrorDisplay. */
 static uint8_t state_flashing_system = 0;
+
+/* Настройка даты/времени (SCREEN_SETTING_DATE / SCREEN_SETTING_TIME):
+   редактируемая копия времени прибора и текущий разряд. Общая нумерация:
+   0..3 год, 4..5 месяц, 6..7 день, 8..9 минуты, 10..11 часы; служебные:
+   дата - 8 Back / 9 Ok, время - 12 Back / 13 Ok. КОНТЕКСТ: поток LVGL Task. */
+static struct tm s_dt_tm;
+static uint8_t   s_dt_rank = 0u;
+
+/* Выбор языка (SCREEN_SETTING_LANGUAGE): выбранный язык (RUS/EN) и позиция
+   курсора (0 - значение языка, 1 - «Сохранить», 2 - «Отмена»).
+   КОНТЕКСТ: поток LVGL Task. */
+static uint8_t   s_lang_sel  = 0u;
+static uint8_t   s_lang_rank = 0u;
 
 /* Тайминги кнопок (мс; button_count считает TIM3 1 кГц = мс). */
 #define BUTTON_PRESS_SHORT  ((uint32_t)VECTOR_MENU_PRESS_SHORT_MS)
@@ -127,10 +140,17 @@ static uint8_t state_flashing_system = 0;
    строки настроек - Panel1..3 (LCD_SubMenuSetting). Без экрана листать нечего. */
 #if (CONFIG_TYPE_LCD_TFT != 0)
 #define MENU_INFO_PAGES     (lcd_sys.total_info_pages)
-#define MENU_SETTING_ROWS   (3u)
+#define MENU_SETTING_ROWS   ((lcd_sys.total_setting_rows != 0u) ? lcd_sys.total_setting_rows : 1u)
+#define MENU_CONNECT_ROWS   (4u)
+/* Строк в списке устройств выбранного типа: считает и публикует
+   LCD_SubMenuDeviceList (lcd_sys.total_device_rows, аналог total_info_pages).
+   До первой отрисовки списка значение 0 - считаем за 1 (листать нечего). */
+#define MENU_DEVICE_ROWS    ((lcd_sys.total_device_rows != 0u) ? lcd_sys.total_device_rows : 1u)
 #else
 #define MENU_INFO_PAGES     (1u)
 #define MENU_SETTING_ROWS   (1u)
+#define MENU_CONNECT_ROWS   (1u)
+#define MENU_DEVICE_ROWS    (1u)
 #endif
 
 /* Состояние декодера ОДНОЙ кнопки (владелец - Menu_Run, поток LVGL Task).
@@ -161,17 +181,22 @@ static uint8_t  long_fired[3]       = {0u, 0u, 0u};
  *                              служебные
  * ============================================================================ */
 
-/* Циклический скролл вниз/вверх (аналог scroll_down/scroll_up из Avis). */
-static uint8_t scroll_down(uint8_t current, uint8_t max)
+/* Циклический шаг значения по диапазону [base .. base+count-1]:
+   dir > 0 - инкремент (последний -> base), dir < 0 - декремент (base ->
+   последний). count - ЧИСЛО элементов диапазона (не последний индекс).
+   Возврат - новое значение (cur, если элементов 0 или 1). КОНТЕКСТ: поток. */
+static uint8_t menu_step(uint8_t cur, uint8_t base, uint8_t count, int8_t dir)
 {
-  if (max == 0u) { return 0u; }
-  return (uint8_t)((current + 1u) % max);
-}
+  uint8_t last;
 
-static uint8_t scroll_up(uint8_t current, uint8_t max)
-{
-  if (max == 0u) { return 0u; }
-  return (uint8_t)((current == 0u) ? (max - 1u) : (current - 1u));
+  if (count < 2u) { return cur; }
+  last = (uint8_t)(base + count - 1u);
+
+  if (dir > 0)
+  {
+    return (uint8_t)((cur >= last) ? base : (cur + 1u));
+  }
+  return (uint8_t)((cur <= base) ? last : (cur - 1u));
 }
 
 /* DOUBLE без отдельного спецдействия на текущем экране = обычный SHORT
@@ -181,6 +206,164 @@ static uint8_t scroll_up(uint8_t current, uint8_t max)
 static uint8_t menu_as_short(uint8_t gest)
 {
   return (gest == (uint8_t)GEST_DOUBLE) ? (uint8_t)GEST_SHORT : gest;
+}
+
+/* MAC пригоден для окна подтверждения: адрес НЕ заполнен целиком нулями
+   (00:00:00:00:00:00 - данные не готовы) и НЕ заполнен целиком 0xFF
+   (FF:FF:FF:FF:FF:FF - стёртая flash/broadcast). Возврат: 1 - валиден,
+   0 - окно открывать/сохранять нельзя. КОНТЕКСТ: поток LVGL Task.       */
+static uint8_t mac_is_valid(const uint8_t mac[6])
+{
+  uint8_t all_zero = 1u;
+  uint8_t all_ff   = 1u;
+
+  for (uint8_t i = 0u; i < 6u; i++)
+  {
+    if (mac[i] != 0x00u) { all_zero = 0u; }
+    if (mac[i] != 0xFFu) { all_ff   = 0u; }
+  }
+  return (uint8_t)((all_zero == 0u) && (all_ff == 0u));
+}
+
+/* ============================================================================
+ *                НАСТРОЙКА ДАТЫ И ВРЕМЕНИ (по образцу Avis)
+ *  Перенос Setting_data_time/Setting_data_time_dec из
+ *  docs/Avis_Menu_Functionality.c.md: rank - разряд числа в строке
+ *  «ДД.ММ.ГГГГ ЧЧ:ММ» (0..3 год, 4..5 месяц, 6..7 день, 8..9 минуты,
+ *  10..11 часы). Работаем с копией struct tm, без блокировок и аллокаций.
+ *  КОНТЕКСТ: поток LVGL Task (menu_navigate).
+ * ============================================================================ */
+
+/* Число дней в месяце mon (0..11) с учётом високосного года. */
+static uint8_t dt_days_in_month(int mon, int year)
+{
+  static const uint8_t days[12] = {31u, 28u, 31u, 30u, 31u, 30u, 31u, 31u, 30u, 31u, 30u, 31u};
+  int real_year = year + 1900;
+
+  if ((mon < 0) || (mon > 11)) { return 31u; }
+  if (mon == 1)
+  {
+    if (((real_year % 4 == 0) && (real_year % 100 != 0)) || (real_year % 400 == 0))
+    {
+      return 29u;
+    }
+  }
+  return days[mon];
+}
+
+/* Нормализация даты: день не больше числа дней в месяце, секунды 0. */
+static void dt_normalize(struct tm *tm)
+{
+  uint8_t max_d = dt_days_in_month(tm->tm_mon, tm->tm_year);
+
+  if (tm->tm_mday > (int)max_d) { tm->tm_mday = (int)max_d; }
+  if (tm->tm_mday < 1)          { tm->tm_mday = 1; }
+  tm->tm_sec = 0;
+}
+
+/* Инкремент разряда rank (0..11) - перенос Setting_data_time. */
+static void dt_inc(struct tm *tm, uint8_t rank)
+{
+  int year = tm->tm_year;
+  int mon  = tm->tm_mon;
+  int day  = tm->tm_mday;
+  int hour = tm->tm_hour;
+  int min  = tm->tm_min;
+
+  switch (rank)
+  {
+  case 0:  year = (year / 10) * 10 + (year + 1) % 10; break;
+  case 1:  year = (year / 100) * 100 + ((year / 10 + 1) % 10) * 10 + (year % 10); break;
+  case 2:  year = (year / 1000) * 1000 + ((year / 100 + 1) % 10) * 100 + (year % 100); break;
+  case 3:  year = ((year / 1000 + 1) % 3) * 1000 + (year % 1000); break;   /* 2000..2999 */
+  case 4:
+  {
+    int h_mon = mon + 1;
+    h_mon = (h_mon / 10) * 10 + (h_mon % 10 + 1);
+    if ((h_mon % 10) == 0) { h_mon -= 10; }
+    if (h_mon > 12)        { h_mon = 1; }
+    mon = h_mon - 1;
+    break;
+  }
+  case 5:
+  {
+    int h_mon = mon + 1;
+    h_mon = (h_mon > 10) ? (h_mon - 10) : (h_mon + 10);
+    if (h_mon > 12) { h_mon %= 10; }
+    if (h_mon == 0) { h_mon = 1; }
+    mon = h_mon - 1;
+    break;
+  }
+  case 6:
+    day = (day / 10) * 10 + (day % 10 + 1);
+    if ((day % 10) == 0) { day -= 10; }
+    if (day > 31)        { day = 1; }
+    if (day == 0)        { day = 1; }
+    break;
+  case 7:
+    day = day + 10;
+    if (day > 31) { day %= 10; }
+    if (day == 0) { day = 1; }
+    break;
+  case 8:  min = (min / 10) * 10 + (min + 1) % 10; break;
+  case 9:  min = (min + 10) % 60; break;
+  case 10: hour = (hour / 10) * 10 + (hour + 1) % 10; if (hour >= 24) { hour %= 10; } break;
+  case 11: hour = hour + 10; if (hour >= 24) { hour %= 10; } break;
+  default: break;
+  }
+
+  tm->tm_year = year;
+  tm->tm_mon  = mon;
+  tm->tm_mday = day;
+  tm->tm_hour = hour;
+  tm->tm_min  = min;
+  tm->tm_sec  = 0;
+  dt_normalize(tm);
+}
+
+/* Вход в настройку даты/времени: копия текущего времени прибора, разряд 0.
+   КОНТЕКСТ: поток LVGL Task (menu_navigate -> SCREEN_SETTING).           */
+static void setting_datetime_enter(uint8_t rank_start, uint8_t screen)
+{
+  time_t now = (time_t)(Sns_Cfg_struct.Working_data.working_hours +
+                        Sns_Cfg_struct.Working_data.working_hours_offset);
+  struct tm *p = gmtime(&now);
+
+  if (p != NULL) { s_dt_tm = *p; }
+  else           { memset(&s_dt_tm, 0, sizeof(s_dt_tm)); }
+  s_dt_rank = rank_start;
+  Menu_GoTo(screen);
+}
+
+/* Сохранить отредактированные дату/время: рабочие часы = t - сдвиг пояса;
+   dirty_data -> SaveConfig при возврате на главный экран (Avis).
+   КОНТЕКСТ: поток LVGL Task (menu_navigate -> SCREEN_SETTING_DATE/TIME). */
+static void setting_datetime_save(void)
+{
+  time_t t = mktime(&s_dt_tm);
+
+  if (t == (time_t)-1) { return; }
+  Sns_Cfg_struct.Working_data.working_hours =
+      (uint32_t)(t - (time_t)Sns_Cfg_struct.Working_data.working_hours_offset);
+  menu_status.dirty_data = 1u;
+}
+
+/* Вход в выбор языка: текущий язык из конфига, позиция - поле языка.
+   КОНТЕКСТ: поток LVGL Task (menu_navigate -> SCREEN_SETTING).           */
+static void setting_language_enter(void)
+{
+  s_lang_sel  = (uint8_t)Sns_Cfg_struct.application_language;
+  s_lang_rank = 0u;
+  Menu_GoTo((uint8_t)SCREEN_SETTING_LANGUAGE);
+}
+
+/* Подтвердить выбор языка (кнопка «Сохранить»): запись в конфиг и
+   dirty_data -> SaveConfig при возврате на главный экран.
+   КОНТЕКСТ: поток LVGL Task (menu_navigate -> SCREEN_SETTING_LANGUAGE).  */
+static void setting_language_save(void)
+{
+  Sns_Cfg_struct.application_language = (APPLICATIONLANGUAGE)s_lang_sel;
+  menu_status.dirty_data = 1u;
 }
 
 /* Страница экрана измерений доступна в текущей сборке? Набор зависит от
@@ -298,31 +481,58 @@ void Menu_Draw(void)
        (LCD_CountdownToWarm) не выводится: на экране Start нет ни лейбла, ни
        панели - добавить их нужно в SquareLine (автор).                    */
     case SCREEN_START:
-      LCD_ToWarm(&Sns_Cfg_struct, 0u, 0u);
-      break;
+    	LCD_ToWarm(&Sns_Cfg_struct, 0u, 0u);
+    	break;
     /* Экран измерений: страница state_menu -> режимы обеих панелей и их данные
        (таблицы meas_pages[]/meas_layout[], форматирование и раскладка - в
        TFT_indicator.c). Геометрию LCD_Measure() ставит только при смене
        режима/пересоздании экрана, тексты - через «умные» ui_set_*: кадр не
        инвалидируется, если значение не изменилось.                         */
     case SCREEN_MEASURE:
-      LCD_MeasureScreen(menu_status.state_menu);
-      break;
+    	LCD_MeasureScreen(menu_status.state_menu);
+    	break;
     case SCREEN_MENU:
-      LCD_Menu(menu_status.state_menu);
-      break;
+    	LCD_Menu(menu_status.state_menu);
+    	break;
     case SCREEN_INFO_DEVICE:
-      LCD_SubMenuInfo(&Sns_Cfg_struct, menu_status.state_submenu);
-      break;
+    	LCD_SubMenuInfo(&Sns_Cfg_struct, menu_status.state_submenu);
+    	break;
     case SCREEN_SETTING:
-      LCD_SubMenuSetting(&Sns_Cfg_struct, menu_status.state_submenu);
-      break;
+    	LCD_SubMenuSetting(&Sns_Cfg_struct, menu_status.state_submenu);
+    	break;
+    case SCREEN_SETTING_DATE:
+    	/* Всплывающее окно настройки ДАТЫ (панель ввода на top layer): разряды
+    	   0..7, 8 - «Отмена» (Back), 9 - Ok; разряд мигает по фазе
+    	   state_flashing_system (инверсия раз в секунду). */
+    	LCD_Data(&s_dt_tm, s_dt_rank, state_flashing_system);
+    	break;
+    case SCREEN_SETTING_TIME:
+    	/* Всплывающее окно настройки ВРЕМЕНИ: разряды 8..11, 12 - «Отмена»
+    	   (Back), 13 - Ok. */
+    	LCD_Time(&s_dt_tm, s_dt_rank, state_flashing_system);
+    	break;
+    case SCREEN_SETTING_LANGUAGE:
+    	/* Всплывающее окно выбора языка: подсвечена текущая позиция (значение/
+    	   «Сохранить»/«Отмена»), без мигания. */
+    	LCD_Language(s_lang_sel, s_lang_rank);
+    	break;
+    case SCREEN_CONNECT_DEVICE:
+    	LCD_SubMenuConnect(&Sns_Cfg_struct, menu_status.state_submenu);
+    	break;
+    case SCREEN_CONNECT_DEVICE_LIST:
+    	LCD_SubMenuDeviceList(menu_status.connect_dev, menu_status.state_submenu);
+    	break;
+    case SCREEN_CONNECT_DEVICE_MAC:
+    	/* Всплывающее окно MAC (панель ввода на top layer) поверх экрана
+    	   заставки, без фона-списка. state_submenu - выбор кнопки. */
+    	LCD_MacInput(menu_status.state_submenu);
+    	break;
     case SCREEN_COUNTDOWN_SHUTDOWN:
-      LCD_CountdownToShutdown(((uint32_t)TEST_TIMER_RUN(TIMER_SHUTDOWN) + 999u) / 1000u);
-      break;
+    	LCD_CountdownToShutdown(((uint32_t)TEST_TIMER_RUN(TIMER_SHUTDOWN) + 999u) / 1000u);
+    	break;
     case SCREEN_COUNTDOWN_SOS:
-      LCD_CountdownToSOS(((uint32_t)TEST_TIMER_RUN(TIMER_PRESS_SOS) + 999u) / 1000u, TEST_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_SOS));
-      break;
+    	LCD_CountdownToSOS(((uint32_t)TEST_TIMER_RUN(TIMER_PRESS_SOS) + 999u) / 1000u, TEST_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_SOS));
+    	break;
     default:   /* START/CONNECT/MESSAGE - экраны автора (ждут отрисовку) */
       break;
   }
@@ -372,9 +582,6 @@ void Menu_GoTo(uint8_t screen)
   /* Зеркало для слоя индикации: LCD_Fill_Template выбирает экран по
      IS_STATE_SCREEN() (Avis: TO_GO_STATE_SCREEN в Button_*_Menu).       */
   TO_GO_STATE_SCREEN(screen);
-
-  LOG_D(VLOG_M_SYS, "menu: screen %u -> %u",
-        (uint32_t)menu_status.screen_prev, (uint32_t)screen);
 
   Menu_Draw();
 }
@@ -434,8 +641,13 @@ static uint32_t press_start_of(uint32_t now, uint32_t count)
  * Одному вызову соответствует не более одного жеста: ветки взаимоисключающие,
  * протухшие состояния гасятся в той же ветке, где обрабатываются.
  * КОНТЕКСТ: поток LVGL Task (Menu_Run каждый проход, 100 мс).                */
-static void decode_button(uint8_t idx, volatile Button_variables *pb)
+static void decode_button(uint8_t button, volatile Button_variables *pb)
 {
+  /* Параметр - НОМЕР кнопки 1..3 (как у Menu_Gesture), а массивы состояния
+     декодера индексируются 0..2. */
+  if ((button < 1u) || (button > 3u)) { return; }
+
+  uint8_t idx = (uint8_t)(button - 1u);
   uint32_t now  = GetTick();
   uint8_t  gest = (uint8_t)GEST_NONE;
 
@@ -669,8 +881,6 @@ static void Menu_TurnOff(void)
   /* Следующее включение снова начинается с заставки/прогрева: Menu_GoTo дёшево -
      LCD_DeInit уже выполнен, Menu_Draw() выйдет по флагу инициализации.   */
   Menu_GoTo((uint8_t)SCREEN_START);
-
-  LOG_I(VLOG_M_SYS, "menu: turn off (TYPE_TURN_OFF queued)");
 }
 
 /* ============================================================================
@@ -701,7 +911,6 @@ static void countdown_start_shutdown(void)
   START_TIMER(TIMER_SHUTDOWN, (uint16_t)VECTOR_COUNTDOWN_SHUTDOWN_MS);
   Alert_Set(ALERT_SHUTDOWN);
   Menu_GoTo((uint8_t)SCREEN_COUNTDOWN_SHUTDOWN);
-  LOG_I(VLOG_M_SYS, "menu: shutdown countdown %u ms", (uint32_t)VECTOR_COUNTDOWN_SHUTDOWN_MS);
 }
 
 /* Логика отсчёта (до навигации): отпустил - отмена; досчитал - действие. */
@@ -714,7 +923,6 @@ static void Menu_CountdownTick(void)
       : (uint8_t)((READ_PIN_IN(BUTTON_1) == VECTOR_KEY_PRESSED_LEVEL) ? 1u : 0u);
   if (held == 0u)
   {
-    LOG_I(VLOG_M_SYS, "menu: countdown cancelled (button released)");
     countdown_cancel();
     Menu_GoTo(s_cnt_return);
     return;
@@ -749,7 +957,6 @@ static void Menu_CountdownTick(void)
       Alert_Set(ALERT_SOS);
       Menu_ResetButtons();
       Menu_GoTo(s_cnt_return);
-      LOG_W(VLOG_M_SYS, "menu: SOS set by hold countdown");
     }
     return;
   }
@@ -769,7 +976,6 @@ static void Menu_CountdownTick(void)
   }
   Alert_Start(&AlertSeq_CountdownFinal);
   s_cnt_final = 1u;
-  LOG_I(VLOG_M_SYS, "menu: countdown expired, final sound started");
 }
 
 
@@ -790,7 +996,6 @@ static void Button_Sos(void)
       START_TIMER(TIMER_PRESS_SOS, (uint16_t)VECTOR_COUNTDOWN_SOS_MS);
       Alert_Set(ALERT_SOS_COUNTDOWN);
       Menu_GoTo((uint8_t)SCREEN_COUNTDOWN_SOS);
-      LOG_I(VLOG_M_SYS, "menu: SOS countdown %u ms", (uint32_t)VECTOR_COUNTDOWN_SOS_MS);
     }
   }
   else
@@ -809,6 +1014,11 @@ static void menu_navigate(void)
 	uint8_t g1 = Menu_Gesture(1u);
 	uint8_t g2 = Menu_Gesture(2u);
 	uint8_t g3 = Menu_Gesture(3u);
+
+	/* ФИЗИЧЕСКОЕ РАСПОЛОЖЕНИЕ (указание автора): Button3 - ЛЕВАЯ кнопка,
+	   Button2 - ПРАВАЯ. Ниже в ветках g2 - правая (вниз/вперёд, включение/
+	   выключение), g3 - левая (вверх/назад): действия поменяны местами
+	   относительно прежнего кода явно, без обмена значений. */
 
 	/* Глушение звука ЛЮБОЙ кнопкой во время звукового оповещения.
 	   Вызывается ДО квитирования: mute гасит звук мгновенно через gate
@@ -861,7 +1071,7 @@ static void menu_navigate(void)
   switch (menu_status.screen)
   {
     /* Заставка/прогрев (SCREEN_START): работают ТОЛЬКО выключение (LONG
-       Button3 -> Menu_TurnOff) и SOS (удержание Button1 3 с - Button_Sos(),
+       Button2 -> Menu_TurnOff) и SOS (удержание Button1 3 с - Button_Sos(),
        вызывается вне switch, в Menu_Run). Остальные жесты гасятся: листать во
        время прогрева нечего, а выход с экрана происходит сам - по истечении
        TIMER_RTC_WARM (Menu_Run) или по выключению. Авто-возврат
@@ -869,17 +1079,17 @@ static void menu_navigate(void)
        прогрева (30 с против TIME_RTC_START 60 с) и увёл бы на SCREEN_MEASURE
        раньше времени.                                                   */
     case SCREEN_START:
-      if (g3 == (uint8_t)GEST_LONG){
+      if (g2 == (uint8_t)GEST_LONG){
         countdown_start_shutdown();
       }
       break;
     /* Главный экран (Avis: STATE_SCREEN_MEASURE).
-       LONG Button3 - выключение (Menu_TurnOff); на страницах сообщений (5/6)
-       тот же LONG открывает соответствующее сообщение (голосовые/чат).
-       В Avis выключение отсюда - LONG Button1 с обратным отсчётом
+       LONG Button2 (правая) - выключение (Menu_TurnOff); на страницах сообщений
+       (5/6) тот же LONG открывает соответствующее сообщение (голосовые/чат).
+       В Avis выключение отсюда - LONG с обратным отсчётом
        (STATE_SCREEN_MEASURE_TO_COUNTDOWN -> CountdownToShutdown), у нас это
        задел автора: TIMER_SHUTDOWN + LCD_CountdownToShutdown, ROLLER_TURN_OFF.
-       Вход в меню - Button3 SHORT_LONG (короткий клик + длинное удержание в
+       Вход в меню - Button2 SHORT_LONG (короткий клик + длинное удержание в
        окне DOUBLE), см. ТЗ п.3. DOUBLE без спецдействия = SHORT.            */
     case SCREEN_MEASURE:
     {
@@ -892,17 +1102,17 @@ static void menu_navigate(void)
 
 	    uint8_t item = 0;
 
-	    if (menu_as_short(g2) == (uint8_t)GEST_SHORT){
+	    if (menu_as_short(g3) == (uint8_t)GEST_SHORT){
 	    	menu_status.state_menu = meas_page_step(menu_status.state_menu, -1);
 	    }
-	    else if (g2 == (uint8_t)GEST_SHORT_LONG){
-	    	/* короткий + длинный Button2 - страница ошибок (вне кольца) */
+	    else if (g3 == (uint8_t)GEST_SHORT_LONG){
+	    	/* короткий + длинный Button3 (левая) - страница ошибок (вне кольца) */
 	    	menu_status.state_menu = MEAS_PAGE_ERR;
 	    }
-	    else if (menu_as_short(g3) == (uint8_t)GEST_SHORT){
+	    else if (menu_as_short(g2) == (uint8_t)GEST_SHORT){
 	    	menu_status.state_menu = meas_page_step(menu_status.state_menu, +1);
 	    }
-	    else if (g3 == (uint8_t)GEST_LONG){
+	    else if (g2 == (uint8_t)GEST_LONG){
 	    	if (menu_status.state_menu == MEAS_PAGE_VOICE){
 	    		item = 2;
 	    	}
@@ -916,7 +1126,7 @@ static void menu_navigate(void)
 	    		break;
 	    	}
 	    }
-	    else if (g3 == (uint8_t)GEST_SHORT_LONG){
+	    else if (g2 == (uint8_t)GEST_SHORT_LONG){
 	    	/* ВХОД В МЕНЮ (ТЗ п.3): state_menu сбросит Menu_GoTo - это
 	    	   переход MEASURE -> MENU (номер страницы не наследуется).    */
 	    	item = 1;
@@ -933,56 +1143,233 @@ static void menu_navigate(void)
       /* Button1 SHORT - вход в пункт (приоритет Button1, стандартный паттерн
          Button_1_Menu): пункт списка -> экран. Пункт 3 «Журнал событий» -
          экран ещё не создан (автор), пока остаёмся на месте.            */
-		  if (g3 == (uint8_t)GEST_SHORT){
-			static const uint8_t item_screens[] = {
-				(uint8_t)SCREEN_INFO_DEVICE,     /* 0 - Информация (Panel0) */
-				(uint8_t)SCREEN_SETTING,         /* 1 - Настройки  (Panel1) */
-				(uint8_t)SCREEN_CONNECT_DEVICE,  /* 2 - Контроль оборудования (Panel2) */
-				(uint8_t)SCREEN_MENU,            /* 3 - Журнал событий (Panel3, экран - TODO) */
-			};
-			uint8_t item = menu_status.state_menu;
-			if (item >= (uint8_t)(sizeof(item_screens) / sizeof(item_screens[0]))){
-				item = 0u;
-			}
-			Menu_GoTo(item_screens[item]);
-		  }
-		  else if (menu_as_short(g3) == (uint8_t)GEST_SHORT){
-			menu_status.state_menu = scroll_down(menu_status.state_menu, MENU_ITEMS_COUNT);
+		  if (g2 == (uint8_t)GEST_LONG){
+		 static const uint8_t item_screens[] = {
+		  (uint8_t)SCREEN_INFO_DEVICE,     /* 0 - Информация (Panel0) */
+		  (uint8_t)SCREEN_SETTING,         /* 1 - Настройки  (Panel1) */
+		  (uint8_t)SCREEN_CONNECT_DEVICE,  /* 2 - Контроль оборудования (Panel2) */
+		  (uint8_t)SCREEN_MENU,            /* 3 - Журнал событий (Panel3, экран - TODO) */
+		 };
+		 uint8_t item = menu_status.state_menu;
+		 if (item >= (uint8_t)(sizeof(item_screens) / sizeof(item_screens[0]))){
+		  item = 0u;
+		 }
+		 Menu_GoTo(item_screens[item]);
 		  }
 		  else if (menu_as_short(g2) == (uint8_t)GEST_SHORT){
-			menu_status.state_menu = scroll_up(menu_status.state_menu, MENU_ITEMS_COUNT);
+		 menu_status.state_menu = menu_step(menu_status.state_menu, 0u, MENU_ITEMS_COUNT, +1);
 		  }
-		  else if (g2 == (uint8_t)GEST_LONG){
-			  Menu_GoTo((uint8_t)SCREEN_MEASURE);
+		  else if (menu_as_short(g3) == (uint8_t)GEST_SHORT){
+		 menu_status.state_menu = menu_step(menu_status.state_menu, 0u, MENU_ITEMS_COUNT, -1);
+		  }
+		  else if (g3 == (uint8_t)GEST_LONG){
+		   Menu_GoTo((uint8_t)SCREEN_MEASURE);
 		  }
 		  break;
 
     /* Информация о приборе: Button2/3 SHORT - листать страницы
-       (info_total_pages считает LCD_SubMenuInfo), Button2 LONG - назад в
-       меню (жест-паттерн автора: LONG Button2 = «назад»).               */
+       (info_total_pages считает LCD_SubMenuInfo), Button3 (левая) LONG - назад
+       в меню (жест-паттерн автора: LONG левой = «назад»).                 */
     case SCREEN_INFO_DEVICE:
-		  if (g2 == (uint8_t)GEST_LONG){
-			Menu_GoTo((uint8_t)SCREEN_MENU);
-		  }
-		  else if (menu_as_short(g2) == (uint8_t)GEST_SHORT){
-			menu_status.state_submenu = scroll_down(menu_status.state_submenu, MENU_INFO_PAGES);
-		  }
-		  else if (menu_as_short(g3) == (uint8_t)GEST_SHORT){
-			menu_status.state_submenu = scroll_up(menu_status.state_submenu, MENU_INFO_PAGES);
-		  }
-		  break;
+    if (g3 == (uint8_t)GEST_LONG){
+   Menu_GoTo((uint8_t)SCREEN_MENU);
+    }
+    else if (menu_as_short(g2) == (uint8_t)GEST_SHORT){
+   menu_status.state_submenu = menu_step(menu_status.state_submenu, 0u, MENU_INFO_PAGES, +1);
+    }
+    else if (menu_as_short(g3) == (uint8_t)GEST_SHORT){
+   menu_status.state_submenu = menu_step(menu_status.state_submenu, 0u, MENU_INFO_PAGES, -1);
+    }
+    break;
 
-    /* Настройки: строки Panel1..3 (LCD_SubMenuSetting), Button2 LONG - назад.
-       Вход в строку (Button1 SHORT) - когда автор определит состав настроек. */
+    /* Настройки: строки Panel1..3 (LCD_SubMenuSetting), Button3 (левая) LONG -
+       назад. Button2 (правая) LONG - вход в выбранный пункт:
+       0 - «Дата», 1 - «Время». */
     case SCREEN_SETTING:
       if (g2 == (uint8_t)GEST_LONG){
+        if (menu_status.state_submenu == 0u){
+          setting_datetime_enter(0u, (uint8_t)SCREEN_SETTING_DATE);   /* «Дата»  */
+        }
+        else if (menu_status.state_submenu == 1u){
+          setting_datetime_enter(8u, (uint8_t)SCREEN_SETTING_TIME);   /* «Время» */
+        }
+        else if (menu_status.state_submenu == 2u){
+          setting_language_enter();                                   /* «Язык»  */
+        }
+      }
+      else if (g3 == (uint8_t)GEST_LONG){
         Menu_GoTo((uint8_t)SCREEN_MENU);
       }
       else if (menu_as_short(g2) == (uint8_t)GEST_SHORT){
-        menu_status.state_submenu = scroll_down(menu_status.state_submenu, MENU_SETTING_ROWS);
+        menu_status.state_submenu = menu_step(menu_status.state_submenu, 0u, MENU_SETTING_ROWS, +1);
       }
       else if (menu_as_short(g3) == (uint8_t)GEST_SHORT){
-        menu_status.state_submenu = scroll_up(menu_status.state_submenu, MENU_SETTING_ROWS);
+        menu_status.state_submenu = menu_step(menu_status.state_submenu, 0u, MENU_SETTING_ROWS, -1);
+      }
+      break;
+
+    /* Настройка ДАТЫ (LCD_Data): разряды 0..7, 8 - «Отмена» (Back), 9 - Ok.
+       Button1 SHORT - инкремент разряда либо нажатие Ok/Back; Button2/3
+       SHORT - переход по разрядам (вниз/вверх); Button3 (левая) LONG - назад
+       без сохранения. Сохранение (setting_datetime_save) ставит dirty_data ->
+       SaveConfig при возврате на главный экран. */
+    case SCREEN_SETTING_DATE:
+      if (g1 == (uint8_t)GEST_SHORT){
+        if (s_dt_rank == 9u){
+          setting_datetime_save();
+          Menu_GoTo((uint8_t)SCREEN_SETTING);
+        }
+        else if (s_dt_rank == 8u){
+          Menu_GoTo((uint8_t)SCREEN_SETTING);
+        }
+        else {
+          dt_inc(&s_dt_tm, s_dt_rank);
+        }
+      }
+      else if (g3 == (uint8_t)GEST_LONG){
+        Menu_GoTo((uint8_t)SCREEN_SETTING);
+      }
+      else if (menu_as_short(g3) == (uint8_t)GEST_SHORT){
+        s_dt_rank = menu_step(s_dt_rank, 0u, 10u, +1);
+      }
+      else if (menu_as_short(g2) == (uint8_t)GEST_SHORT){
+        s_dt_rank = menu_step(s_dt_rank, 0u, 10u, -1);
+      }
+      break;
+
+    /* Настройка ВРЕМЕНИ (LCD_Time): разряды 8..11, 12 - «Отмена» (Back),
+       13 - Ok. Управление - как у даты. */
+    case SCREEN_SETTING_TIME:
+      if (g1 == (uint8_t)GEST_SHORT){
+        if (s_dt_rank == 13u){
+          setting_datetime_save();
+          Menu_GoTo((uint8_t)SCREEN_SETTING);
+        }
+        else if (s_dt_rank == 12u){
+          Menu_GoTo((uint8_t)SCREEN_SETTING);
+        }
+        else {
+          dt_inc(&s_dt_tm, s_dt_rank);
+        }
+      }
+      else if (g3 == (uint8_t)GEST_LONG){
+        Menu_GoTo((uint8_t)SCREEN_SETTING);
+      }
+      else if (menu_as_short(g3) == (uint8_t)GEST_SHORT){
+        s_dt_rank = menu_step(s_dt_rank, 8u, 6u, +1);
+      }
+      else if (menu_as_short(g2) == (uint8_t)GEST_SHORT){
+        s_dt_rank = menu_step(s_dt_rank, 8u, 6u, -1);
+      }
+      break;
+
+    /* Выбор ЯЗЫКА (LCD_Language): позиции 0 - значение языка, 1 - «Сохранить»
+       (Ok), 2 - «Отмена» (Back). Button1 SHORT - переключить язык на позиции 0
+       либо нажать Ok/Back; Button2/3 SHORT - переход по позициям (вниз/вверх);
+       Button3 (левая) LONG - назад без сохранения. Подтверждение
+       (setting_language_save) пишет язык в конфиг и ставит dirty_data. */
+    case SCREEN_SETTING_LANGUAGE:
+      if (g1 == (uint8_t)GEST_SHORT){
+        if (s_lang_rank == 1u){
+          setting_language_save();
+          Menu_GoTo((uint8_t)SCREEN_SETTING);
+        }
+        else if (s_lang_rank == 2u){
+          Menu_GoTo((uint8_t)SCREEN_SETTING);
+        }
+        else {
+          /* Пока меняется только отображаемое название языка. */
+          s_lang_sel = (uint8_t)((s_lang_sel == (uint8_t)RUS) ? (uint8_t)EN : (uint8_t)RUS);
+        }
+      }
+      else if (g3 == (uint8_t)GEST_LONG){
+        Menu_GoTo((uint8_t)SCREEN_SETTING);
+      }
+      else if (menu_as_short(g2) == (uint8_t)GEST_SHORT){
+        s_lang_rank = menu_step(s_lang_rank, 0u, 3u, +1);
+      }
+      else if (menu_as_short(g3) == (uint8_t)GEST_SHORT){
+        s_lang_rank = menu_step(s_lang_rank, 0u, 3u, -1);
+      }
+      break;
+
+    /* Контроль оборудования: 4 пункта (Газоанализатор/СИЗ/Браслет/Маяки),
+       но Panel0 занята заголовком, поэтому на экране 3 строки (Panel1..3).
+       Курсор 0..3; отображение (окно/последний пункт в первой строке) решает
+       LCD_SubMenuConnect (TFT_indicator.c). Button3 (левая) LONG - назад в меню. */
+    case SCREEN_CONNECT_DEVICE:
+      /* Button2 (правая) LONG - вход в список выбранного типа (как вход в
+         пункт главного меню): курсор типа запоминаем в connect_dev, Menu_GoTo
+         сбросит state_submenu в 0 - это начальный курсор списка устройств. */
+      if (g2 == (uint8_t)GEST_LONG){
+        menu_status.connect_dev = menu_status.state_submenu;
+        Menu_GoTo((uint8_t)SCREEN_CONNECT_DEVICE_LIST);
+      }
+      else if (g3 == (uint8_t)GEST_LONG){
+        Menu_GoTo((uint8_t)SCREEN_MENU);
+      }
+      else if (menu_as_short(g2) == (uint8_t)GEST_SHORT){
+        menu_status.state_submenu = menu_step(menu_status.state_submenu, 0u, MENU_CONNECT_ROWS, +1);
+      }
+      else if (menu_as_short(g3) == (uint8_t)GEST_SHORT){
+        menu_status.state_submenu = menu_step(menu_status.state_submenu, 0u, MENU_CONNECT_ROWS, -1);
+      }
+      break;
+
+    /* Список устройств выбранного типа (LCD_SubMenuDeviceList): число строк -
+       lcd_sys.total_device_rows (публикует отрисовка, аналог total_info_pages).
+       Button2/3 SHORT - листать строки, Button3 (левая) LONG - назад к списку
+       типов (курсор типа восстанавливаем: Menu_GoTo сбрасывает state_submenu).
+       Button2 (правая) LONG - окно подтверждения MAC выбранной строки. */
+    case SCREEN_CONNECT_DEVICE_LIST:
+      /* Окно MAC - только для СИЗ и браслета (у ГА и маяков MAC задан
+         прошивкой): для остальных g2 LONG игнорируется. */
+      if ((g2 == (uint8_t)GEST_LONG) &&
+          (CONNECT_DEV_MAC_EDIT(menu_status.connect_dev) != 0u)){
+        uint8_t mac[6];
+        LCD_MacScan(mac);
+        if (mac_is_valid(mac) != 0u){
+          /* Строку запоминаем: Menu_GoTo сбросит state_submenu в 0 - на экране
+             окна это выбор кнопки «Новый» (0). */
+          menu_status.connect_row = menu_status.state_submenu;
+          Menu_GoTo((uint8_t)SCREEN_CONNECT_DEVICE_MAC);
+        }
+        /* MAC не считан (нули) или 0xFF - окно не открываем. */
+      }
+      else if (g3 == (uint8_t)GEST_LONG){
+        Menu_GoTo((uint8_t)SCREEN_CONNECT_DEVICE);
+        menu_status.state_submenu = menu_status.connect_dev;
+      }
+      else if (menu_as_short(g2) == (uint8_t)GEST_SHORT){
+        menu_status.state_submenu = menu_step(menu_status.state_submenu, 0u, MENU_DEVICE_ROWS, +1);
+      }
+      else if (menu_as_short(g3) == (uint8_t)GEST_SHORT){
+        menu_status.state_submenu = menu_step(menu_status.state_submenu, 0u, MENU_DEVICE_ROWS, -1);
+      }
+      break;
+
+    /* Окно подтверждения MAC (SCREEN_CONNECT_DEVICE_MAC): Button2/3 SHORT -
+       переключить кнопку «Новый»/«Назад», Button1 SHORT - нажать выбранную.
+       «Новый» сохраняет считанный MAC в таблицу (LCD_MacStore, заглушка) и
+       возвращает в список; «Назад» - возврат без сохранения. */
+    case SCREEN_CONNECT_DEVICE_MAC:
+      /* Подтверждение/выход по Button1 SHORT - только для СИЗ и браслета; для
+         ГА и маяков действие невозможно (окно для них и не открывается). */
+      if (g1 == (uint8_t)GEST_SHORT){
+        if (menu_status.state_submenu == 0u){
+          uint8_t mac[6];
+          LCD_MacScan(mac);
+          /* Невалидный (целиком нули/0xFF) MAC не сохраняем. */
+          if (mac_is_valid(mac) != 0u){
+            LCD_MacStore(menu_status.connect_dev, menu_status.connect_row, mac);
+          }
+        }
+        Menu_GoTo((uint8_t)SCREEN_CONNECT_DEVICE_LIST);
+        menu_status.state_submenu = menu_status.connect_row;
+      }
+      else if ((menu_as_short(g2) == (uint8_t)GEST_SHORT) ||
+               (menu_as_short(g3) == (uint8_t)GEST_SHORT)){
+        menu_status.state_submenu = (menu_status.state_submenu == 0u) ? 1u : 0u;
       }
       break;
 
@@ -1007,6 +1394,12 @@ void Menu_Init(void)
   TO_GO_STATE_SCREEN((uint8_t)SCREEN_START);   /* зеркало для LCD_Fill_Template */
   menu_status.state_menu      = 0u;
   menu_status.state_submenu   = 0u;
+  menu_status.connect_dev     = 0u;
+  menu_status.connect_row     = 0u;
+  s_dt_rank                   = 0u;
+  memset(&s_dt_tm, 0, sizeof(s_dt_tm));
+  s_lang_sel                  = 0u;
+  s_lang_rank                 = 0u;
   menu_status.dirty_data      = 0u;
   menu_status.last_gesture_ms = 0u;
   menu_status.screen_since_ms = VTICK_MS();
@@ -1033,9 +1426,9 @@ void Menu_Init(void)
    dirty_data -> отрисовка. НЕ блокируется.                                 */
 void Menu_Run(void)
 {
-  decode_button(0u, &button1);
-  decode_button(1u, &button2);
-  decode_button(2u, &button3);
+  decode_button(1u, &button1);
+  decode_button(2u, &button2);
+  decode_button(3u, &button3);
 
   /* SOS - свой счётчик (button_sos), работает на любом экране: до декодера
      жестов, чтобы удержание Button1 3 с не «съедалось» экранной навигацией. */
@@ -1055,7 +1448,6 @@ void Menu_Run(void)
   if ((menu_status.screen == (uint8_t)SCREEN_START) && (TEST_TIMER_RTC(TIMER_RTC_WARM) != 0)){
     RESET_TIMER_RTC(TIMER_RTC_WARM);
     sys_state.power = DEVICE_TURNED_ON;
-    LOG_I(VLOG_M_SYS, "menu: warm-up %u s done -> SCREEN_MEASURE", (uint32_t)TIME_RTC_START);
     Menu_GoTo((uint8_t)SCREEN_MEASURE);
   }
 
@@ -1065,7 +1457,6 @@ void Menu_Run(void)
     RESET_TIMER_RTC(TIMER_RTC_MAIN_RESET);
     if ((menu_status.screen != (uint8_t)SCREEN_MEASURE) &&
         (menu_status.screen != (uint8_t)SCREEN_START)){
-      LOG_D(VLOG_M_SYS, "menu: auto-return to SCREEN_MEASURE");
       Menu_GoTo((uint8_t)SCREEN_MEASURE);
     }
   }
@@ -1075,7 +1466,6 @@ void Menu_Run(void)
   if ((menu_status.screen == (uint8_t)SCREEN_MEASURE) && (menu_status.dirty_data != 0u)){
     menu_status.dirty_data = 0u;
     cmd_state.save_config = 1u;
-    LOG_I(VLOG_M_SYS, "menu: dirty data -> SaveConfig");
   }
   Button_Run_Backlight();
   Menu_Draw();
@@ -1114,7 +1504,8 @@ void Button_Run_Backlight(void)
 void Button_Run_Start(void)
 {
 	Button_Run_Backlight();
-	if(button3.button_count >= BUTTON_PRESS_LONG){
+	/* Включение - удержание Button2 (вторая/правая кнопка), как и выключение. */
+	if(button2.button_count >= BUTTON_PRESS_LONG){
 		//------------------------------------------------------------------------
 //		SET_ON(POWER_ON_MCU);
 #if CONFIG_DISPLAY
@@ -1197,8 +1588,8 @@ void Button_Run_Start(void)
 	    log_post(TYPE_TURN_ON);
 #endif
 	}
-	else if(button3.button_flag == 0){
-		button3.button_count = 0;
+	else if(button2.button_flag == 0){
+		button2.button_count = 0;
 	}
 }
 
