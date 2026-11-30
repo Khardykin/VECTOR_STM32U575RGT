@@ -102,8 +102,7 @@ const char * env_labels[2][3] = {
     { "Temperature",  "Pressure", "Humidity"  }
 };
 
-const char * time_calib_multi[2] = { "%dс.", "%ds." };
-const char * num_channel[2] = { "K", "C" };
+const char * num_connect_device[4] = { "Газоанализатор", "СИЗ", "Браслет", "Маяки" };
 
 const char* const lora_status_keys[8] = {
     "Группа", "Назад", "Группа SOS", "", "Зона", "SOS", "", ""
@@ -1183,7 +1182,7 @@ void LCD_Menu(uint8_t num)
 
     ui_set_obj_align(labelsLeft[0], LV_ALIGN_LEFT_MID);
 
-    const uint8_t count = 4;
+    const uint8_t count = 3;
 
     for (uint8_t i = 0; i < count; i++) {
     	ui_set_obj_align(labelsLeft[i], LV_ALIGN_LEFT_MID);
@@ -1454,6 +1453,30 @@ void LCD_SubMenuSetting(SNS_CFG *pSnsCfg, uint8_t num)
     	ui_menu_item_set_focus(labelsLeft[i], panels[i], (num == i), 0);
 		/* Панели строк в дизайне скрыты - показываем (как в LCD_Menu). */
 		ui_set_obj_hidden(panels[i], false);
+    }
+}
+
+//===========================================================================================================================
+void LCD_SubMenuConnect(SNS_CFG *pSnsCfg, uint8_t num)
+{
+	//-------------------------------
+	LCD_SubMenu_Single(0, ROLLER_SETTING);
+	//-------------------------------
+	uint8_t count_panels = 3;
+	lv_obj_t * labelsLeft[] = {ui_LabelLeft1, ui_LabelLeft2, ui_LabelLeft3, ui_LabelLeft1};
+    lv_obj_t * panels[] = { ui_Panel1, ui_Panel2, ui_Panel3, ui_Panel1};
+
+
+    for(int i = 0; i < count_panels; i++) {
+    	bool should_hide = false;
+    	if(num == 3){
+			const uint8_t split_idx  = 3;
+			// Модель 0: Логика разделения (если выбран последний — скрываем остальные, и наоборот)
+			should_hide = (num >= split_idx) ? (i < split_idx) : (i >= split_idx);
+    	}
+
+        ui_set_obj_hidden(panels[i], should_hide);
+    	ui_menu_item_set_focus(labelsLeft[i], panels[i], (num == i), 0);
     }
 }
 

@@ -715,7 +715,7 @@
 #define VECTOR_MENU_AUTO_RETURN_S   60u
 #endif
 #ifndef VECTOR_MENU_ITEMS
-#define VECTOR_MENU_ITEMS           4u   /* пунктов в SCREEN_MENU (заглушка: по
+#define VECTOR_MENU_ITEMS           3u   /* пунктов в SCREEN_MENU (заглушка: по
                                             числу экранов SquareLine после MAIN) */
 #endif
 

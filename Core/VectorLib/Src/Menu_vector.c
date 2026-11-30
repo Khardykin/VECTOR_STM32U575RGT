@@ -128,6 +128,7 @@ static uint8_t state_flashing_system = 0;
 #if (CONFIG_TYPE_LCD_TFT != 0)
 #define MENU_INFO_PAGES     (lcd_sys.total_info_pages)
 #define MENU_SETTING_ROWS   (3u)
+#define MENU_CONNECT_ROWS   (4u)
 #else
 #define MENU_INFO_PAGES     (1u)
 #define MENU_SETTING_ROWS   (1u)
@@ -298,31 +299,34 @@ void Menu_Draw(void)
        (LCD_CountdownToWarm) не выводится: на экране Start нет ни лейбла, ни
        панели - добавить их нужно в SquareLine (автор).                    */
     case SCREEN_START:
-      LCD_ToWarm(&Sns_Cfg_struct, 0u, 0u);
-      break;
+    	LCD_ToWarm(&Sns_Cfg_struct, 0u, 0u);
+    	break;
     /* Экран измерений: страница state_menu -> режимы обеих панелей и их данные
        (таблицы meas_pages[]/meas_layout[], форматирование и раскладка - в
        TFT_indicator.c). Геометрию LCD_Measure() ставит только при смене
        режима/пересоздании экрана, тексты - через «умные» ui_set_*: кадр не
        инвалидируется, если значение не изменилось.                         */
     case SCREEN_MEASURE:
-      LCD_MeasureScreen(menu_status.state_menu);
-      break;
+    	LCD_MeasureScreen(menu_status.state_menu);
+    	break;
     case SCREEN_MENU:
-      LCD_Menu(menu_status.state_menu);
-      break;
+    	LCD_Menu(menu_status.state_menu);
+    	break;
     case SCREEN_INFO_DEVICE:
-      LCD_SubMenuInfo(&Sns_Cfg_struct, menu_status.state_submenu);
-      break;
+    	LCD_SubMenuInfo(&Sns_Cfg_struct, menu_status.state_submenu);
+    	break;
     case SCREEN_SETTING:
-      LCD_SubMenuSetting(&Sns_Cfg_struct, menu_status.state_submenu);
-      break;
+    	LCD_SubMenuSetting(&Sns_Cfg_struct, menu_status.state_submenu);
+    	break;
+    case SCREEN_CONNECT_DEVICE:
+    	LCD_SubMenuConnect(&Sns_Cfg_struct, menu_status.state_submenu);
+    	break;
     case SCREEN_COUNTDOWN_SHUTDOWN:
-      LCD_CountdownToShutdown(((uint32_t)TEST_TIMER_RUN(TIMER_SHUTDOWN) + 999u) / 1000u);
-      break;
+    	LCD_CountdownToShutdown(((uint32_t)TEST_TIMER_RUN(TIMER_SHUTDOWN) + 999u) / 1000u);
+    	break;
     case SCREEN_COUNTDOWN_SOS:
-      LCD_CountdownToSOS(((uint32_t)TEST_TIMER_RUN(TIMER_PRESS_SOS) + 999u) / 1000u, TEST_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_SOS));
-      break;
+    	LCD_CountdownToSOS(((uint32_t)TEST_TIMER_RUN(TIMER_PRESS_SOS) + 999u) / 1000u, TEST_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_SOS));
+    	break;
     default:   /* START/CONNECT/MESSAGE - экраны автора (ждут отрисовку) */
       break;
   }
@@ -933,7 +937,7 @@ static void menu_navigate(void)
       /* Button1 SHORT - вход в пункт (приоритет Button1, стандартный паттерн
          Button_1_Menu): пункт списка -> экран. Пункт 3 «Журнал событий» -
          экран ещё не создан (автор), пока остаёмся на месте.            */
-		  if (g3 == (uint8_t)GEST_SHORT){
+		  if (g3 == (uint8_t)GEST_LONG){
 			static const uint8_t item_screens[] = {
 				(uint8_t)SCREEN_INFO_DEVICE,     /* 0 - Информация (Panel0) */
 				(uint8_t)SCREEN_SETTING,         /* 1 - Настройки  (Panel1) */
@@ -983,6 +987,19 @@ static void menu_navigate(void)
       }
       else if (menu_as_short(g3) == (uint8_t)GEST_SHORT){
         menu_status.state_submenu = scroll_up(menu_status.state_submenu, MENU_SETTING_ROWS);
+      }
+      break;
+
+    /* Контроль оборудования */
+    case SCREEN_CONNECT_DEVICE:
+      if (g2 == (uint8_t)GEST_LONG){
+        Menu_GoTo((uint8_t)SCREEN_MENU);
+      }
+      else if (menu_as_short(g2) == (uint8_t)GEST_SHORT){
+        menu_status.state_submenu = scroll_down(menu_status.state_submenu, MENU_CONNECT_ROWS);
+      }
+      else if (menu_as_short(g3) == (uint8_t)GEST_SHORT){
+        menu_status.state_submenu = scroll_up(menu_status.state_submenu, MENU_CONNECT_ROWS);
       }
       break;
 
