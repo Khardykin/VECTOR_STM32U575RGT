@@ -273,6 +273,24 @@ typedef struct//
 }SNS_Dev_Type;
 extern SNS_Dev_Type		Connected_device;
 
+/*--------------------------------------------------------------------------------------------------------------
+   Типы оборудования подменю «Контроль подключенного оборудования»: порядок
+   строк экрана и индексы num_connect_device[] (TFT_indicator.c). НЕ путать с
+   BLE DevType (1 маяк, 2 СИЗ, 3 браслет, 4 AVIS) - там другая нумерация.
+   CONNECT_DEV_MAC_EDIT - у каких типов MAC можно изменить в окне: СИЗ и
+   браслет (у газоанализатора и маяков MAC задан прошивкой).                  */
+typedef enum
+{
+  CONNECT_DEV_GAS = 0,        /* газоанализатор                                */
+  CONNECT_DEV_PPE,            /* СИЗ                                           */
+  CONNECT_DEV_BRACELET,       /* браслет (пульсометр)                          */
+  CONNECT_DEV_BEACON,         /* маяки                                         */
+  CONNECT_DEV_COUNT
+} connect_dev_type_t;
+
+#define CONNECT_DEV_MAC_EDIT(dev) \
+  (((dev) == CONNECT_DEV_PPE) || ((dev) == CONNECT_DEV_BRACELET))
+
 //--------------------------------------------------------------------------------------------------------------
 // Функция перевода вывода дискретности по настройкам (авторская, из Avis
 // Menu_vector_Functionality.c; сигнатура адаптирована: вместо SNS_CFG_Type* -

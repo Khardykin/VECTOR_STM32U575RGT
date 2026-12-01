@@ -990,16 +990,16 @@ void Vector_RunFlashMemory(void)
      SaveConfigDefault - записать ТЕКУЩИЙ конфиг в ЗАВОДСКУЮ область
                          SF_CONFIG_DEFAULT («что было с завода» для меню/COM;
                          с дефолтами первого пуска НЕ связана).              */
-  if (cmd_state.save_config != 0u)
+  if (cmd_state.save_config_default != 0u)
   {
     int rc;
 
-    cmd_state.save_config = 0u;
+    cmd_state.save_config_default = 0u;
     rc = save_param((uint8_t *)&Sns_Cfg_struct, (uint16_t)sizeof(SNS_CFG), SF_CONFIG_DEFAULT);
     if (rc == EXT_BUSY)
     {
       tasks_status.cnt_flash_defers++;
-      if (cmd_state.save_config == 0u) { cmd_state.save_config = 1u; }  /* вернуть */
+      if (cmd_state.save_config_default == 0u) { cmd_state.save_config_default = 1u; }  /* вернуть */
     }
     else if (rc == 0)
     {

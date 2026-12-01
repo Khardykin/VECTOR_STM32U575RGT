@@ -23,8 +23,8 @@
   *                         lv_screen_load порт делает внутри Menu_Draw() при
   *                         смене menu_status.screen.
   *
-  *          Роли кнопок (стандартный паттерн): Button1 (PB1) - вход/подтверждение/назад,
-  *          Button2 (PB2) - вниз/инкремент, Button3 (PB3) - вверх/декремент.
+  *          Роли кнопок: Button1 (PB1) - вход/подтверждение/назад,
+  *          Button3 (левая) - вверх/назад, Button2 (правая) - вниз/вперёд.
   *          Любой жест перезапускает TIMER_RTC_MAIN_RESET - авто-возврат на
   *          SCREEN_MAIN; по возврату dirty_data -> SaveConfig = 1 (Avis:
   *          Button_Menu()). Вызовы (замечание автора п.5 - по образцу
@@ -61,8 +61,13 @@ typedef enum
   SCREEN_MENU,             /* ui_ScreenMenu         - меню (скролл пунктов)   */
   //------------------------------------------------------------------------------
   SCREEN_SETTING,
+  SCREEN_SETTING_DATE,          /* настройка даты (LCD_Data)                  */
+  SCREEN_SETTING_TIME,          /* настройка времени (LCD_Time)               */
+  SCREEN_SETTING_LANGUAGE,      /* выбор языка (LCD_Language)                 */
   SCREEN_INFO_DEVICE,
-  SCREEN_CONNECT_DEVICE,
+  SCREEN_CONNECT_DEVICE,        /* список типов оборудования (4 пункта)      */
+  SCREEN_CONNECT_DEVICE_LIST,   /* устройства выбранного типа: номер + MAC   */
+  SCREEN_CONNECT_DEVICE_MAC,    /* окно подтверждения MAC выбранной строки   */
   //------------------------------------------------------------------------------
   SCREEN_VOICE_MESSAGE,
   SCREEN_TEXT_MESSAGE,
@@ -96,6 +101,14 @@ typedef struct
                                            в 0 (Menu_GoTo); возврат из
                                            INFO/SETTING в MENU курсор хранит.  */
   volatile uint8_t  state_submenu;      /* позиция внутри пункта (резерв)    */
+  volatile uint8_t  connect_dev;        /* тип устройства, выбранного в
+                                           «Контроль подключенного
+                                           оборудования» (0..3): задаёт список
+                                           SCREEN_CONNECT_DEVICE_LIST и
+                                           восстанавливается при возврате      */
+  volatile uint8_t  connect_row;        /* строка списка устройств, для которой
+                                           открыто окно MAC
+                                           (SCREEN_CONNECT_DEVICE_MAC)         */
   volatile uint8_t  dirty_data;         /* конфиг меняли -> SaveConfig=1 при
                                            возврате на SCREEN_MAIN (Avis)    */
   volatile uint8_t  gestures[3];        /* gesture_t кнопок 1..3: ставит

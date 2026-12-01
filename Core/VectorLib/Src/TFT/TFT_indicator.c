@@ -56,7 +56,12 @@ static const screen_map_t scr_map[] = {
 	{SCREEN_MENU,			&ui_ScreenMenu,		ui_ScreenMenu_screen_init},
 	{SCREEN_INFO_DEVICE,	&ui_ScreenMenu,		ui_ScreenMenu_screen_init},
 	{SCREEN_SETTING,    	&ui_ScreenMenu,		ui_ScreenMenu_screen_init},
+	{SCREEN_SETTING_DATE, &ui_ScreenStart,	ui_ScreenStart_screen_init},
+	{SCREEN_SETTING_TIME, &ui_ScreenStart,	ui_ScreenStart_screen_init},
+	{SCREEN_SETTING_LANGUAGE, &ui_ScreenStart,	ui_ScreenStart_screen_init},
 	{SCREEN_CONNECT_DEVICE, &ui_ScreenMenu,		ui_ScreenMenu_screen_init},
+	{SCREEN_CONNECT_DEVICE_LIST, &ui_ScreenMenu,	ui_ScreenMenu_screen_init},
+	{SCREEN_CONNECT_DEVICE_MAC, &ui_ScreenStart,	ui_ScreenStart_screen_init},
 	{SCREEN_VOICE_MESSAGE,  &ui_ScreenMenu,     ui_ScreenMenu_screen_init},
 	{SCREEN_TEXT_MESSAGE,   &ui_ScreenMenu,     ui_ScreenMenu_screen_init},
 	{SCREEN_COUNTDOWN_SHUTDOWN, &ui_ScreenStart, ui_ScreenHeadMain_screen_init},
@@ -79,8 +84,7 @@ typedef struct {
 static const ui_button_cfg_t btn_table[ROLLER_HEAD_END] = {
     [ROLLER_HEAD_NEXT] 		= {"Далее", "Назад", 100, 8, -8, 0, 0, LV_ALIGN_BOTTOM_RIGHT, LV_ALIGN_BOTTOM_LEFT},
     [ROLLER_HEAD_SAVE] 		= {"Сохранить", "Отмена", 100, 8, -8, 0, 0, LV_ALIGN_BOTTOM_RIGHT, LV_ALIGN_BOTTOM_LEFT},
-	[ROLLER_HEAD_WAIT] 		= {"Ждите", "Ждите", 100, 8, -8, 0, 0, LV_ALIGN_BOTTOM_RIGHT, LV_ALIGN_BOTTOM_LEFT},
-    [ROLLER_HEAD_LANGUAGE]  = {"Русский", "Английский", 175, 0, 0, -30, 30, LV_ALIGN_CENTER, LV_ALIGN_CENTER},
+	[ROLLER_HEAD_NEW]       = {"Новый", "Назад", 100, 8, -8, 0, 0, LV_ALIGN_BOTTOM_RIGHT, LV_ALIGN_BOTTOM_LEFT},
 };
 
 static const char* const text_labels[ROLLER_END] = {
@@ -95,6 +99,7 @@ static const char* const text_labels[ROLLER_END] = {
 	[ROLLER_SOS]      			= "SOS",
 	[ROLLER_SOS_ON]   			= "SOS ON",
 	[ROLLER_SOS_OFF]  			= "SOS OFF",
+	[ROLLER_LANGUAGE]  			= "Язык",
 };
 
 const char * env_labels[2][3] = {
@@ -102,7 +107,25 @@ const char * env_labels[2][3] = {
     { "Temperature",  "Pressure", "Humidity"  }
 };
 
-const char * num_connect_device[4] = { "Газоанализатор", "СИЗ", "Браслет", "Маяки" };
+/* Устройства подменю «Контроль подключенного оборудования» (LCD_SubMenuConnect).
+   Порядок = порядок строк списка; число элементов задаёт предел курсора
+   state_submenu в Menu_vector.c (MENU_CONNECT_ROWS = 4). */
+static const char * const num_connect_device[4] = { "Газоанализатор", "СИЗ", "Браслет", "Маяки" };
+
+/* Пункты меню «Настройка» (LCD_SubMenuSetting): порядок строк = порядок
+   text_labels[] (ROLLER_*). Сейчас реализованы два пункта - «Дата» и «Время»
+   (SCREEN_SETTING_DATE -> LCD_Data, SCREEN_SETTING_TIME -> LCD_Time); текущие
+   значения выводятся в ui_LabelRight. Новые пункты добавляются сюда, число
+   строк публикуется в lcd_sys.total_setting_rows. */
+static const uint16_t setting_items[] = {
+    (uint16_t)ROLLER_DATA,      /* «Дата»  - настройка через LCD_Data         */
+    (uint16_t)ROLLER_TIME,      /* «Время» - настройка через LCD_Time         */
+    (uint16_t)ROLLER_LANGUAGE,  /* «Язык»  - выбор через LCD_Language         */
+};
+
+/* Названия языков (индекс = APPLICATIONLANGUAGE: 0 RUS, 1 EN) - ОДНО место
+   для LCD_Language и правого лейбла списка настроек. */
+static const char * const lang_names[2] = { "Русский", "Английский" };
 
 const char* const lora_status_keys[8] = {
     "Группа", "Назад", "Группа SOS", "", "Зона", "SOS", "", ""
@@ -112,7 +135,7 @@ const char* const lora_status_keys[8] = {
 /* Инициализация глобального контекста структур */
 ui_visibility_state_t ui_next_state;
 lcd_error_context_t   lcd_err;
-lcd_system_state_t    lcd_sys = { .last_lang = 255, .rotation = 0, .rotation_old = 0, .total_info_pages = 1 };
+lcd_system_state_t    lcd_sys = { .last_lang = 255, .rotation = 0, .rotation_old = 0, .total_info_pages = 1, .total_device_rows = 1, .device_win_start = 0, .total_setting_rows = 1 };
 lcd_battery_anim_t    lcd_bat = { .charge_count = 0, .charge_flag = 0 };
 
 static lv_obj_t *my_screens = NULL;
@@ -433,23 +456,45 @@ static void ui_menu_item_set_recolor(lv_obj_t * obj_img, bool is_recolor_on)
 }
 
 //===========================================================================================================================
+/* Окно ввода (ROLLER_*) -> набор кнопок btn_table (ROLLER_HEAD_*): имена кнопок
+   задаются таблицей, а не литералами в коде окна. */
+static uint8_t enter_btn_set(uint16_t enter)
+{
+    switch (enter)
+    {
+    case ROLLER_DATATIME:
+    case ROLLER_TIME:
+    case ROLLER_DATA:
+    case ROLLER_LANGUAGE: return (uint8_t)ROLLER_HEAD_SAVE;
+    case ROLLER_PASSWORD: return (uint8_t)ROLLER_HEAD_NEXT;
+    default:              return (uint8_t)ROLLER_HEAD_END;
+    }
+}
+
 static void ui_update_input_panel_head_enter(const char * text, int8_t rank, int8_t blink_idx, uint8_t ok_idx, uint8_t back_idx, uint16_t enter)
 {
-    // 1. Установка текста в лейбл
+    // 1. Установка текста в лейбл (вернуть крупный шрифт: окно MAC ставит 21)
     ui_set_label_text(ui_LabelSetEnter, text);
+    ui_set_obj_font(ui_LabelSetEnter, &ui_font_number36, LV_PART_MAIN);
 
     // 2. Управление эффектом мигания (Selection)
-    if (blink_idx >= 0) {
+    if (enter == (uint16_t)ROLLER_LANGUAGE) {
+    	/* Окно языка: подсветка ВСЕГО текста (не разряда) - перекраска
+    	   лейбла по выбранной позиции (0 - язык, 1/2 - кнопки ниже). */
+    	ui_menu_item_set_focus(ui_LabelSetEnter, ui_LabelSetEnter, (rank == 0), false);
+    }
+    else if (blink_idx >= 0) {
+    	ui_menu_item_set_focus(ui_LabelSetEnter, ui_LabelSetEnter, false, false);
     	ui_set_label_selection(ui_LabelSetEnter, blink_idx, blink_idx + 1);
 
         // Стили выделения (белый текст на прозрачном фоне)
     	ui_set_obj_text_color(ui_LabelSetEnter, lv_color_hex(color_text[0]), LV_PART_SELECTED);
-        ui_set_obj_bg_color(ui_LabelSetEnter, lv_color_hex(color_background[0]), LV_PART_SELECTED);
-        ui_set_obj_bg_opa(ui_LabelSetEnter, LV_OPA_TRANSP, LV_PART_SELECTED);
+    	ui_set_obj_bg_color(ui_LabelSetEnter, lv_color_hex(color_background[0]), LV_PART_SELECTED);
+    	ui_set_obj_bg_opa(ui_LabelSetEnter, LV_OPA_TRANSP, LV_PART_SELECTED);
     } else {
-		// Выключаем выделение, если индекс отрицательный
-		ui_set_label_selection(ui_LabelSetEnter, LV_LABEL_TEXT_SELECTION_OFF, LV_LABEL_TEXT_SELECTION_OFF);
-
+    	ui_menu_item_set_focus(ui_LabelSetEnter, ui_LabelSetEnter, false, false);
+    	// Выключаем выделение, если индекс отрицательный
+    	ui_set_label_selection(ui_LabelSetEnter, LV_LABEL_TEXT_SELECTION_OFF, LV_LABEL_TEXT_SELECTION_OFF);
     }
 
     // 3. Подсветка кнопок управления
@@ -462,9 +507,45 @@ static void ui_update_input_panel_head_enter(const char * text, int8_t rank, int
 
     // 4. Глобальные настройки панели
     ui_set_label_text(ui_LabelHeadEnter, _(text_labels[enter]));
+    /* Имена кнопок - из btn_table по типу окна (для даты/времени -
+       «Сохранить»/«Отмена»). */
+    {
+        uint8_t bs = enter_btn_set(enter);
+        if (bs < (uint8_t)ROLLER_HEAD_END)
+        {
+            ui_set_label_text(ui_LabelOk,   _(btn_table[bs].ok_key));
+            ui_set_label_text(ui_LabelBack, _(btn_table[bs].back_key));
+        }
+    }
     ui_set_obj_hidden(ui_LabelOk,   false);
     ui_set_obj_hidden(ui_LabelBack, false);
 
+    ui_next_state.head_enter = false;
+}
+
+/* Панель ввода окна подтверждения MAC (SCREEN_CONNECT_DEVICE_MAC): без
+   мигания разряда (blink_idx не нужен) - в ui_LabelSetEnter готовый MAC,
+   кнопки «Новый» (Ok) и «Назад» (Back), заголовок «MAC адресс».
+   rank: 0 = выбрана «Новый», 1 = выбрана «Назад».
+   КОНТЕКСТ: поток LVGL Task (Menu_Draw -> LCD_MacInput). */
+static void ui_update_input_panel_mac(const char *mac, uint8_t rank)
+{
+    ui_set_label_text(ui_LabelSetEnter, mac);
+    /* Мигания нет - снимаем выделение разряда (могло остаться от другого окна). */
+    ui_set_label_selection(ui_LabelSetEnter, LV_LABEL_TEXT_SELECTION_OFF, LV_LABEL_TEXT_SELECTION_OFF);
+
+    /* Тексты кнопок - из btn_table (набор ROLLER_HEAD_NEW). */
+    ui_set_label_text(ui_LabelOk,   _(btn_table[ROLLER_HEAD_NEW].ok_key));
+    ui_set_label_text(ui_LabelBack, _(btn_table[ROLLER_HEAD_NEW].back_key));
+    ui_menu_item_set_focus(ui_LabelOk,   ui_LabelOk,   (rank == 0u), false);
+    ui_menu_item_set_focus(ui_LabelBack, ui_LabelBack, (rank == 1u), false);
+    ui_set_obj_hidden(ui_LabelOk,   false);
+    ui_set_obj_hidden(ui_LabelBack, false);
+
+    ui_set_label_text(ui_LabelHeadEnter, _("MAC адресс"));
+    /* MAC-адрес шрифтом 36 в поле не помещается - уменьшаем до 21. Общие
+       ui_update_input_panel_head_enter/LCD_CountdownSetTimer вернут 36. */
+    ui_set_obj_font(ui_LabelSetEnter, &ui_font_number21, LV_PART_MAIN);
     ui_next_state.head_enter = false;
 }
 
@@ -1184,12 +1265,23 @@ void LCD_Menu(uint8_t num)
 
     const uint8_t count = 3;
 
+    /* Названия пунктов главного меню: ключи text_labels[] (ROLLER_*) уже есть
+       в переводах («Информация», «Настройка», «Контроль подключенного
+       оборудования»). Тексты ставим КАЖДЫЙ проход: подменю переиспользуют
+       Panel0..3/LabelLeft0..3 под свои строки (INFO растягивает Panel0,
+       Connect пишет в LabelLeft1..3), поэтому при возврате в меню названия
+       надо восстановить. ui_set_label_text «умный» - без лишней инвалидации. */
+    static const uint16_t item_labels[] = {
+        (uint16_t)ROLLER_INFO,
+        (uint16_t)ROLLER_SETTING,
+        (uint16_t)ROLLER_CONNECT_DEVICE,
+    };
+
     for (uint8_t i = 0; i < count; i++) {
     	ui_set_obj_align(labelsLeft[i], LV_ALIGN_LEFT_MID);
+        ui_set_label_text(labelsLeft[i], _(text_labels[item_labels[i]]));
         ui_menu_item_set_focus(labelsLeft[i], panels[i], (num == i), false);
-        /* В дизайне SquareLine панели созданы СКРЫТЫМИ (LV_OBJ_FLAG_HIDDEN):
-           показываем строки списка; правые лейблы в меню не используются -
-           гасим (в дизайне там плейсхолдер "21.01.2014").                  */
+
         ui_set_obj_hidden(panels[i], false);
         ui_set_obj_hidden(labelsRight[i], true);
         /* INFO растягивает Panel0 под список (строки × INFO_LINE_HEIGHT) -
@@ -1201,6 +1293,12 @@ void LCD_Menu(uint8_t num)
             lv_obj_set_height(panels[i], MENU_LINE_HEIGHT);
         }
     }
+
+    /* Panel3/LabelRight3 в главном меню не используются (пунктов 3), но их
+       могли показать подменю (Setting/Connect) - гасим, иначе строка висит
+       поверх меню. */
+    ui_set_obj_hidden(panels[3], true);
+    ui_set_obj_hidden(labelsRight[3], true);
 }
 
 //===========================================================================================================================
@@ -1215,9 +1313,11 @@ void LCD_SubMenu_Single(uint8_t num, uint16_t roller)
     ui_set_obj_align(ui_LabelLeft0, LV_ALIGN_CENTER);
     ui_set_label_text(ui_LabelLeft0, _(text_labels[roller])); // или ваш источник текста
     /* Панель заголовка в дизайне скрыта - показываем (общий вход для
-       Info/Setting: у них Panel0 = строка-заголовок подраздела).          */
+       Info/Setting/Connect: у них Panel0 = строка-заголовок подраздела).  */
     ui_set_obj_hidden(ui_Panel0, false);
-	//-------------------------------
+    ui_set_obj_hidden(ui_LabelLeft0, false);
+    ui_set_obj_hidden(ui_LabelRight0, true);
+ //-------------------------------
 }
 //===========================================================================================================================
 // Формат среды для INFO-меню (LCD_SubMenuInfo): ОДИН ЗНАК после точки + единицы.
@@ -1441,43 +1541,272 @@ void LCD_SubMenuInfo(SNS_CFG *pSnsCfg, uint8_t num)
 //===========================================================================================================================
 void LCD_SubMenuSetting(SNS_CFG *pSnsCfg, uint8_t num)
 {
-	//-------------------------------
+	/* Заголовок подраздела - Panel0. */
 	LCD_SubMenu_Single(0, ROLLER_SETTING);
-	//-------------------------------
-	uint8_t count_panels = 3;
-	lv_obj_t * labelsLeft[] = {ui_LabelLeft1, ui_LabelLeft2, ui_LabelLeft3};
-    lv_obj_t * panels[] = { ui_Panel1, ui_Panel2, ui_Panel3};
 
+	lv_obj_t *labelsLeft[3]  = {ui_LabelLeft1,  ui_LabelLeft2,  ui_LabelLeft3};
+	lv_obj_t *labelsRight[3] = {ui_LabelRight1, ui_LabelRight2, ui_LabelRight3};
+	lv_obj_t *panels[3]      = {ui_Panel1,      ui_Panel2,      ui_Panel3};
+	const uint8_t rows = (uint8_t)(sizeof(setting_items) / sizeof(setting_items[0]));
+	char str_date[16] = "--";
+	char str_time[12] = "--";
 
-    for(int i = 0; i < count_panels; i++) {
-    	ui_menu_item_set_focus(labelsLeft[i], panels[i], (num == i), 0);
+	/* Текущие значения для правых лейблов: дата и время прибора (как в
+	   LCD_Data/LCD_Time; секунды не показываем). */
+	{
+		time_t now = (time_t)(pSnsCfg->Working_data.working_hours +
+		                      pSnsCfg->Working_data.working_hours_offset);
+		struct tm *tm_ptr = gmtime(&now);
+		if (tm_ptr != NULL)
+		{
+			snprintf(str_date, sizeof(str_date), "%02u.%02u.%04u",
+			         (unsigned)tm_ptr->tm_mday, (unsigned)(tm_ptr->tm_mon + 1),
+			         (unsigned)(tm_ptr->tm_year + 1900));
+			snprintf(str_time, sizeof(str_time), "%02u:%02u",
+			         (unsigned)tm_ptr->tm_hour, (unsigned)tm_ptr->tm_min);
+		}
+	}
+
+	/* Число пунктов публикуем для навигации (аналог total_info_pages). */
+	lcd_sys.total_setting_rows = rows;
+	if (num >= rows) { num = 0u; }
+
+	for (uint8_t i = 0u; i < 3u; i++)
+	{
+		if (i >= rows)
+		{
+			/* Пунктов меньше трёх - лишние панели и значения гасим. */
+			ui_set_obj_hidden(panels[i], true);
+			ui_set_obj_hidden(labelsRight[i], true);
+			continue;
+		}
+
+		const char *value;
+		if (setting_items[i] == (uint16_t)ROLLER_DATA) {
+			value = str_date;
+		}
+		else if (setting_items[i] == (uint16_t)ROLLER_LANGUAGE) {
+			value = _(lang_names[(pSnsCfg->application_language == EN) ? 1u : 0u]);
+		}
+		else {
+			value = str_time;
+		}
+
+		ui_set_obj_align(labelsLeft[i], LV_ALIGN_LEFT_MID);
+		ui_set_label_text(labelsLeft[i], _(text_labels[setting_items[i]]));
+		ui_menu_item_set_focus(labelsLeft[i], panels[i], (num == i), false);
+
+		/* Текущее значение пункта - справа (цвет как у строки). */
+		ui_set_obj_align(labelsRight[i], LV_ALIGN_RIGHT_MID);
+		ui_set_label_text(labelsRight[i], value);
+		ui_set_obj_text_color(labelsRight[i],
+		                      lv_color_hex(color_text[(num == i) ? 0u : 1u]),
+		                      LV_PART_MAIN);
+		ui_set_obj_hidden(labelsRight[i], false);
+
 		/* Панели строк в дизайне скрыты - показываем (как в LCD_Menu). */
 		ui_set_obj_hidden(panels[i], false);
-    }
+	}
 }
 
 //===========================================================================================================================
 void LCD_SubMenuConnect(SNS_CFG *pSnsCfg, uint8_t num)
 {
-	//-------------------------------
-	LCD_SubMenu_Single(0, ROLLER_SETTING);
-	//-------------------------------
-	uint8_t count_panels = 3;
-	lv_obj_t * labelsLeft[] = {ui_LabelLeft1, ui_LabelLeft2, ui_LabelLeft3, ui_LabelLeft1};
-    lv_obj_t * panels[] = { ui_Panel1, ui_Panel2, ui_Panel3, ui_Panel1};
+	/* Заголовок подраздела - Panel0/LabelLeft0 («Контроль подключенного
+	   оборудования»): Panel0 занята заголовком и в списке строк не участвует. */
+	LCD_SubMenu_Single(0, ROLLER_CONNECT_DEVICE);
 
+	/* Строк-панелей три (Panel1..3), устройств - четыре (num_connect_device[]).
+	   Курсор num (0..3, MENU_CONNECT_ROWS в Menu_vector.c) задаёт отображение:
+	     num 0..2 - показываем три строки (элементы 0,1,2 в Panel1..3),
+	                подсвечена строка num;
+	     num == 3 - показываем ТОЛЬКО четвёртый пункт («Маяки») в Panel1/
+	                LabelLeft1, Panel2/Panel3 скрыты.
+	   Названия строк переписываются каждый проход (ui_set_label_text «умный»),
+	   поэтому при перелистывании LabelLeft1..3 меняют текст. */
+	lv_obj_t * labelsLeft[]  = {ui_LabelLeft1, ui_LabelLeft2, ui_LabelLeft3};
+	lv_obj_t * labelsRight[] = {ui_LabelRight1, ui_LabelRight2, ui_LabelRight3};
+	lv_obj_t * panels[]      = {ui_Panel1, ui_Panel2, ui_Panel3};
+	const uint8_t rows  = 3u;
+	const uint8_t total = (uint8_t)(sizeof(num_connect_device) / sizeof(num_connect_device[0]));
+	const uint8_t last  = (uint8_t)(total - 1u);   /* 3 - «Маяки» */
 
-    for(int i = 0; i < count_panels; i++) {
-    	bool should_hide = false;
-    	if(num == 3){
-			const uint8_t split_idx  = 3;
-			// Модель 0: Логика разделения (если выбран последний — скрываем остальные, и наоборот)
-			should_hide = (num >= split_idx) ? (i < split_idx) : (i >= split_idx);
-    	}
+	if (num >= total) { num = 0u; }
 
-        ui_set_obj_hidden(panels[i], should_hide);
-    	ui_menu_item_set_focus(labelsLeft[i], panels[i], (num == i), 0);
-    }
+	for (uint8_t i = 0; i < rows; i++) {
+		/* idx - элемент списка для этой строки; visible - показывать ли строку. */
+		uint8_t idx     = (num == last) ? last : i;
+		bool    visible = (num == last) ? (i == 0u) : true;
+
+		ui_set_obj_hidden(labelsRight[i], true);
+
+		if (visible == false) {
+			/* Четвёртый пункт показан только в первой строке - остальные гасим. */
+			ui_set_obj_hidden(panels[i], true);
+			continue;
+		}
+
+		ui_set_obj_align(labelsLeft[i], LV_ALIGN_LEFT_MID);
+		ui_set_label_text(labelsLeft[i], _(num_connect_device[idx]));
+		ui_menu_item_set_focus(labelsLeft[i], panels[i], (num == idx), false);
+		ui_set_obj_hidden(panels[i], false);
+	}
+}
+
+//===========================================================================================================================
+/* Число строк в списке устройств каждого типа (порядок = num_connect_device[]):
+	  газоанализатор - 1, СИЗ - 7, браслет - 1, маяки - 16. Значение публикуется в
+	  lcd_sys.total_device_rows (аналог total_info_pages), откуда предел курсора
+	  берёт навигация в menu_navigate. Меняется здесь - только эта таблица. */
+static uint8_t LCD_ConnectRows(uint8_t dev)
+{
+	static const uint8_t rows[4] = { 1u, 7u, 1u, 16u };
+
+	if (dev >= (uint8_t)(sizeof(rows) / sizeof(rows[0]))) { return 0u; }
+	return rows[dev];
+}
+
+/* MAC-адрес устройства dev (0..3), строка idx (0..LCD_ConnectRows-1).
+	  ЗАГЛУШКА: источника MAC в проекте пока нет (CONFIG_BLE = 0, MAC-таблица
+	  конфигуратора в Ble_vector.c не разбирается) - отдаём нули. Когда появится
+	  транспорт (Ble_telemetry / MAC-таблица), заполнять здесь: экранный формат
+	  от источника не зависит. КОНТЕКСТ: поток LVGL Task. */
+static void LCD_ConnectMac(uint8_t dev, uint8_t idx, uint8_t mac[6])
+{
+	(void)dev;
+	(void)idx;
+	for (uint8_t i = 0u; i < 6u; i++) { mac[i] = 0u; }
+}
+
+/* Экран «список устройств выбранного типа» (SCREEN_CONNECT_DEVICE_LIST):
+	  Panel0 - имя подменю (Газоанализатор/СИЗ/Браслет/Маяки), строки Panel1..3:
+	  LabelLeft - номер устройства (1..N), LabelRight - MAC в hex
+	  (AA:BB:CC:DD:EE:FF). Строк в списке - LCD_ConnectRows(dev); показываются
+	  окном по 3 с подсветкой курсора num, как в LCD_SubMenuConnect. Число строк
+	  публикуется в lcd_sys.total_device_rows (по аналогии с total_info_pages),
+	  чтобы menu_navigate знал предел листания списка.
+	  КОНТЕКСТ: поток LVGL Task (Menu_Draw), num = menu_status.state_submenu. */
+void LCD_SubMenuDeviceList(uint8_t dev, uint8_t num)
+{
+	lv_obj_t *labelsLeft[3]  = {ui_LabelLeft1,  ui_LabelLeft2,  ui_LabelLeft3};
+	lv_obj_t *labelsRight[3] = {ui_LabelRight1, ui_LabelRight2, ui_LabelRight3};
+	lv_obj_t *panels[3]      = {ui_Panel1,      ui_Panel2,      ui_Panel3};
+	uint8_t total = LCD_ConnectRows(dev);
+
+	if (total == 0u) { dev = 0u; total = LCD_ConnectRows(dev); }   /* неверный тип */
+	lcd_sys.total_device_rows = total;
+	if (num >= total) { num = 0u; }
+
+	/* Заголовок подменю - имя типа устройства (Panel0 занята заголовком). */
+	ui_set_obj_align(ui_LabelLeft0, LV_ALIGN_CENTER);
+	ui_set_label_text(ui_LabelLeft0, _(num_connect_device[dev]));
+	ui_set_obj_hidden(ui_Panel0, false);
+
+	/* Окно из трёх строк: окно следует за курсором ТОЛЬКО при выходе за его
+	   границу. Вниз - курсор становится нижней строкой (start = num-2), вверх -
+	   верхней (start = num): так при движении вверх курсор доходит до верха и
+	   только потом перелистывает окно. */
+	uint8_t start = lcd_sys.device_win_start;
+	if (num < start) {
+		start = num;
+	}
+	else if (num >= (uint8_t)(start + 3u)) {
+		start = (uint8_t)(num - 2u);
+	}
+	lcd_sys.device_win_start = start;
+
+	for (uint8_t i = 0u; i < 3u; i++)
+	{
+		uint8_t idx = (uint8_t)(start + i);
+		uint8_t mac[6];
+		char    num_str[8];
+		char    mac_str[18];
+
+		ui_set_obj_hidden(labelsRight[i], true);
+
+		if (idx >= total)
+		{
+			/* Строк меньше трёх (ГА/браслет) - лишние панели гасим. */
+			ui_set_obj_hidden(panels[i], true);
+			continue;
+		}
+
+		LCD_ConnectMac(dev, idx, mac);
+		snprintf(num_str, sizeof(num_str), "%u", (unsigned)(idx + 1u));
+		snprintf(mac_str, sizeof(mac_str), "%02X:%02X:%02X:%02X:%02X:%02X",
+				 (unsigned)mac[0], (unsigned)mac[1], (unsigned)mac[2],
+				 (unsigned)mac[3], (unsigned)mac[4], (unsigned)mac[5]);
+
+		ui_set_obj_align(labelsLeft[i], LV_ALIGN_LEFT_MID);
+		ui_set_label_text(labelsLeft[i], num_str);
+		ui_menu_item_set_focus(labelsLeft[i], panels[i], (num == idx), false);
+
+		ui_set_obj_align(labelsRight[i], LV_ALIGN_RIGHT_MID);
+		ui_set_label_text(labelsRight[i], mac_str);
+		/* Цвет значения - как у строки: выбранная - белый, остальные - чёрный. */
+		ui_set_obj_text_color(labelsRight[i],
+				lv_color_hex(color_text[(num == idx) ? 0u : 1u]), LV_PART_MAIN);
+		ui_set_obj_hidden(labelsRight[i], false);
+
+		ui_set_obj_hidden(panels[i], false);
+	}
+}
+
+//===========================================================================================================================
+/* MAC, считанный с интерфейса связи (BLE/LoRa-сканер пока не реализован -
+		 нули). Точка расширения: когда появится сканер, читать здесь.
+		 КОНТЕКСТ: поток LVGL Task. */
+void LCD_MacScan(uint8_t *mac)
+{
+	for (uint8_t i = 0u; i < 6u; i++) { mac[i] = 0u; }
+}
+
+/* Сохранить MAC в таблицу используемых адресов. ЗАГЛУШКА: таблицы и её
+		 потребителей пока нет (CONFIG_BLE = 0) - когда появится, писать здесь
+		 (MAC-таблица конфигуратора, DevType 2/3/4). КОНТЕКСТ: поток LVGL Task
+		 (Menu_vector, подтверждение в окне MAC). */
+void LCD_MacStore(uint8_t dev, uint8_t idx, const uint8_t mac[6])
+{
+	(void)dev;
+	(void)idx;
+	(void)mac;
+}
+
+/* Всплывающее окно подтверждения MAC (SCREEN_CONNECT_DEVICE_MAC): читает MAC
+		 со сканера интерфейса и заполняет панель ввода (ui_LabelHeadEnter/
+		 ui_LabelSetEnter/Ok/Back). btn - выбранная кнопка: 0 = «Новый», 1 = «Назад».
+		 КОНТЕКСТ: поток LVGL Task (Menu_Draw). */
+void LCD_MacInput(uint8_t btn)
+{
+	uint8_t mac[6];
+	char    mac_str[18];
+
+	LCD_MacScan(mac);
+	snprintf(mac_str, sizeof(mac_str), "%02X:%02X:%02X:%02X:%02X:%02X",
+			 (unsigned)mac[0], (unsigned)mac[1], (unsigned)mac[2],
+			 (unsigned)mac[3], (unsigned)mac[4], (unsigned)mac[5]);
+	ui_update_input_panel_mac(mac_str, btn);
+}
+
+//===========================================================================================================================
+/* Окно выбора языка (SCREEN_SETTING_LANGUAGE): заголовок «Язык», в
+	  ui_LabelSetEnter - название языка. Три позиции: 0 - значение языка,
+	  1 - «Сохранить» (Ok), 2 - «Отмена» (Back); выбранная позиция ПОДСВЕЧЕНА
+	  (ui_menu_item_set_focus), без мигания. КОНТЕКСТ: поток LVGL Task. */
+void LCD_Language(uint8_t lang, uint8_t rank)
+{
+	const char *name = _(lang_names[(lang == (uint8_t)EN) ? 1u : 0u]);
+
+	/* Заголовок «Язык», тексты кнопок (btn_table по ROLLER_LANGUAGE) и
+	   подсветка выбранной позиции: значение языка / «Сохранить» / «Отмена». */
+	ui_update_input_panel_head_enter(name, (int8_t)rank, -1, 1u, 2u,
+	                                 (uint16_t)ROLLER_LANGUAGE);
+
+	/* Мигания нет - все три позиции видимы постоянно (снять возможное
+	   скрытие, оставшееся от другого окна). */
+	ui_set_obj_hidden(ui_LabelSetEnter, false);
+	ui_set_obj_hidden(ui_LabelOk,       false);
+	ui_set_obj_hidden(ui_LabelBack,     false);
 }
 
 //===========================================================================================================================
@@ -2153,6 +2482,8 @@ void LCD_CountdownSetTimer(uint32_t data, uint16_t roller)
 	len_str = (uint8_t)snprintf((char*)str_lcd, sizeof(str_lcd), "%u", (unsigned)data);
 	//-------------------------------
 	ui_set_label_text(ui_LabelHeadEnter, _(text_labels[roller]));
+	/* Вернуть крупный шрифт значения (окно MAC временно ставит 21). */
+	ui_set_obj_font(ui_LabelSetEnter, &ui_font_number36, LV_PART_MAIN);
 	ui_set_label_text(ui_LabelSetEnter, (const char*)str_lcd);
     ui_set_obj_hidden(ui_LabelOk,   true);
     ui_set_obj_hidden(ui_LabelBack, true);
