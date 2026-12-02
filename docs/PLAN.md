@@ -363,15 +363,49 @@ Measure Task (1 с): Vector_Run_Measure() --> измерения + Ble_Run(); Lo
 * [x] основа меню: машина экранов `screen_t` (Start/HeadMain/Measurements/
       Menu/TestSound — по имеющимся экспортам SquareLine), `Menu_GoTo`,
       авто-возврат на главный по `TIMER_RTC_MAIN_RESET`, `dirty_data` → `SaveConfig=1`;
-      отрисовка — weak `Menu_Draw()` (подставит LVGL-порт).  по замечаниям
+      отрисовка — `Menu_Draw()` (реализован: `LCD_Fill_Template` + покранный
+      switch в `Menu_vector.c`, слой — `TFT_indicator.c`). По замечаниям
       автора: хук `Menu_EnterScreen()` УДАЛЁН (п.1 — как `LCD_Fill_Template`
       в Avis, экран перерисовывается целиком каждый цикл, `lv_screen_load`
       порт сделает внутри `Menu_Draw()` при смене screen); приоритет жестов
       ПОСТОЯННЫЙ B1>B2>B3 (п.3); `Menu_Run()` переехал из Measure Task в поток
       LVGL Task по `timer.flag_100ms` через `Vector_Run_Indication()` — аналог
-      `indication_task_function` из Avis_main.c (п.5). Состав экранов/пунктов/
-      статусов ещё не определён (автор) — расширяется в `Menu_vector.h` +
-      `menu_navigate()`
+      `indication_task_function` из Avis_main.c (п.5)
+* [x] **экраны меню реализованы** (`Menu_vector.c` + `TFT_indicator.c`):
+      главное меню из трёх пунктов (Информация / Настройка / Контроль
+      подключенного оборудования), `SCREEN_INFO_DEVICE` (страницы),
+      `SCREEN_SETTING` (Дата / Время / Язык, значения справа),
+      `SCREEN_SETTING_DATE`/`_TIME` (разряды по `Setting_data_time` Avis:
+      `dt_inc`/`dt_normalize`, `mktime` → `working_hours`, `dirty_data`),
+      `SCREEN_SETTING_LANGUAGE` (язык / «Сохранить» / «Отмена», подсветка
+      позиции), `SCREEN_CONNECT_DEVICE` (4 типа; «Маяки» — одна строка),
+      `SCREEN_CONNECT_DEVICE_LIST` (номер + MAC, окно 3 строки с прокруткой,
+      ГА=1 / СИЗ=7 / Браслет=1 / Маяки=16) и `SCREEN_CONNECT_DEVICE_MAC`
+      (окно «Новый»/«Назад», только СИЗ/браслет, `mac_is_valid`: адрес не
+      целиком `0x00` и не целиком `0xFF`)
+* [x] роли кнопок: Button1 — вход/подтверждение/назад; Button3 (левая) —
+      вверх/назад; Button2 (правая) — вниз/вперёд и включение/выключение
+      прибора (LONG); обмен `g2`/`g3` выполнен в ветках явно
+* [x] единый циклический шаг `menu_step(cur, base, count, dir)`: `count` —
+      ЧИСЛО элементов (границы вычисляются внутри), заменил
+      `scroll_down`/`scroll_up` (удалены) во всех списках меню
+* [x] из `Menu_vector.c` удалены все вызовы `LOG_*` (13 мест)
+* [x] окно языка без мигания: `LCD_Language(lang, rank)` — подсветка
+      выбранной позиции; в `ui_update_input_panel_head_enter` добавлен сброс
+      перекраски `ui_LabelSetEnter` для окон с разрядом и без него
+* [x] переводы: `Core/translations/{ru-RU,en-GB}.yml` — строка «Контроль
+      подключенного оборудования» (en: «Connected equipment control»)
+* [ ] регенерировать `Core/ui/lv_i18n/*` (`Core\update_lang.bat`) и
+      пересобрать — до генерации новые строки перевода не активны
+* [ ] пункт 4 главного меню «Журнал событий» — экран не создан
+      (`item_screens[3] = SCREEN_MENU`)
+* [ ] реальный сканер MAC и таблица адресов: `LCD_MacScan`/`LCD_MacStore` —
+      заглушки; таблица 10 Б × 32 в CONFIG — вместе с конфигуратором (п.65/66)
+* [ ] экраны `SCREEN_VOICE_MESSAGE`/`SCREEN_TEXT_MESSAGE` — отрисовки нет
+      (`default` в `Menu_Draw`)
+* [ ] проверка меню на железе: навигация, прокрутка списков, ввод
+      даты/времени/языка, длины строк и шрифты (в т.ч. EN-заголовок),
+      `SaveConfig` по `dirty_data`
 * [ ] `button_sos` — зафиксировать, что это та же BUTTON1
 * [ ] `VECTOR_AUDIO_DEMO_KEYS 0` — демо-кнопки отдаются рабочему коду (сейчас демо
       плеера и `Menu_vector` читают одни и те же `button1/2/3`: при включённом демо
@@ -580,10 +614,15 @@ Measure Task (1 с): Vector_Run_Measure() --> измерения + Ble_Run(); Lo
     лога. До включения LoRa: перенести `USART_LORA` на свободный порт (USART1 занят GPS) или убрать лог с UART4.
 28. **SPI2 = 80 МГц** (Baud Rate Prescaler 2 при PCLK1 160 МГц) — выше допустимого для ST7789P3 (~62.5 МГц на запись).
     Поставить в кубе /4 или /8, иначе возможны битые пиксели и зависания `LCD_writeBulk`.
-29. `TFT_indicator.c` (2783 строки индикации Avis) выключен (`CONFIG_TYPE_LCD_TFT == 2`, макрос объединён автором: 0 = выкл, 1 = драйвер панели, 2 = слой Avis) и без переноса не соберётся:
-    нужны `SNS_CFG_Type`, `CALIB_CFG`, `COUNT_CHAN`, значения `DEVICE_NUMBER` (Device2/Device3_Pro) и функции Avis
-    (`Avis_Run_Temp`, `DisplayIndication`, `Button_Run`). Из `TFT.h` он больше не включается — драйвер панели от слоя
-    индикации не зависит.
+29. **[частично закрыт]** `TFT_indicator.c` перенесён на модель данных VECTOR и
+    КОМПИЛИРУЕТСЯ: в файле `#if (CONFIG_TYPE_LCD_TFT == 1)`, в
+    `config_device.h` — `CONFIG_TYPE_LCD_TFT = 1`. Комментарий самого макроса
+    в `config_device.h` при этом устарел (говорит «2 = слой Avis,
+    `TFT_indicator.c` только при ==2») — привести в соответствие, чтобы не
+    путать при следующей правке конфигурации. Из `TFT.h` слой индикации
+    больше не включается (драйвер панели от него не зависит). Осталось:
+    проверить отрисовку и шрифты на железе (§5 этап 4) и убрать локальную
+    копию `channel_cfg_t` в пользу общего типа (п.51).
 30. **[частично закрыт]** Графика не воспроизводится из git: UI SquareLine Studio теперь В РЕПОЗИТОРИИ —
     `Drivers/ui_Vector/` (`.gitignore`: `/Drivers/*` + `!/Drivers/ui_Vector/` — рабочий вариант исключения),
     include path `../Drivers/ui_Vector` добавлен в `.cproject` (без него сборка падала:
@@ -1695,3 +1734,19 @@ Measure Task (1 с): Vector_Run_Measure() --> измерения + Ble_Run(); Lo
       появления бутлоадера и переноса приложения на `0x08005000`. На железе
       `0x0E` в этой конфигурации не проверялся; `0x0F` проверяется
       `tools/send_frames.py`/`verify_registers.py`.
+
+68. **Меню: открытые пункты** (что уже сделано — §5 этап 4):
+    (а) `Core/translations/*.yml` обновлены, но `Core/ui/lv_i18n/*` НЕ
+    перегенерирован: до `Core\update_lang.bat` новые строки (в т.ч.
+    «Контроль подключенного оборудования» → «Connected equipment control»)
+    в прошивке не активны;
+    (б) пункт 4 главного меню «Журнал событий» не имеет экрана
+    (`item_screens[3] = SCREEN_MENU` — вход остаётся на месте);
+    (в) `LCD_MacScan`/`LCD_MacStore` — заглушки (нули/пусто), таблицы
+    «MAC+DevType+Param+ShortID» 10 Б × 32 в CONFIG нет (задел вместе с
+    конфигуратором, п.65/66);
+    (г) `SCREEN_VOICE_MESSAGE`/`SCREEN_TEXT_MESSAGE` есть в `screen_t`, но
+    отрисовки нет (попадают в `default` `Menu_Draw`);
+    (д) на железе не проверено: навигация по всем экранам, окно/курсор
+    списка устройств, ввод даты/времени/языка, длины строк и шрифты
+    (особенно EN-заголовок), `SaveConfig` по `dirty_data`.
