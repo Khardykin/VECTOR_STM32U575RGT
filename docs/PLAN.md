@@ -126,19 +126,19 @@ UART-роли (как задумано):
 * **Блокировка звука `BLOCK_SOUND` (бит 0 `State`)** — один физический бит,
   собранный как OR двух источников (владелец — `audio_player.c`,
   API `audio_sound_block_*`):
-  - `manual` — регистр `0x0058` (`sys_state.block_sound`): мастер ставит и
+  - `manual` — регистр `0x005B` (`sys_state.block_sound`): мастер ставит и
     снимает. Запись регистра идёт в Receiver Task и только пишет зеркало;
     сама защёлка применяется в `Command_vector_ExecutePendingActions()`
     (Measure Task, проход 50 мс), в начале функции — до гейтов
     `audio_is_busy()`/pending. Задержка применения ≤50 мс. Идемпотентность
     обеспечивает геттер `audio_sound_block_manual_state()`: без сверки
     `audio_sound_block_manual(0)` каждый проход снимал бы защёлку кнопки.
-    Снятие мастером (`0x0058 = 0`) очищает и `manual`, и `ack`;
+    Снятие мастером (`0x005B = 0`) очищает и `manual`, и `ack`;
   - `ack` — нажатие любой кнопки во время звукового оповещения
     (`Alert_ButtonSoundMute()` из `decode_button`); снимается в `seq_halt()`,
     когда оповещение завершилось или сменило приоритет.
   Автоматической блокировки «на время обмена с flash» НЕТ: мастер сам ставит
-  `0x0058 = 1` перед записью (`0x0E`/`0x0F`/стирание) и снимает после.
+  `0x005B = 1` перед записью (`0x0E`/`0x0F`/стирание) и снимает после.
   Пока бит поднят, плеер НЕ читает клипы образа из внешней flash; аварийный
   писк `audio_beep()` из внутренней flash остаётся слышимым. Прямой
   `SET/CLEAR_STATUS_COMMON_BIT(BLOCK_SOUND)` запрещён. RMW слова `State` —
@@ -147,7 +147,7 @@ UART-роли (как задумано):
   `audio_sound_block_reset()`: в конфиге бит мог «залипнуть». Тот же сброс
   делает таймер неактивности обмена 30 с (`TIMER_RTC_DATA_EXCHANGE_END`,
   взводится ISR UART5 на каждый принятый байт) — страховка на случай, если
-  мастер пропал и не снял `0x0058`.
+  мастер пропал и не снял `0x005B`.
 
 ---
 
@@ -348,7 +348,7 @@ Measure Task (1 с): Vector_Run_Measure() --> измерения + Ble_Run(); Lo
 * [x] учёт `ST_COMMON_BIT_BLOCK_SOUND`: единый бит из двух источников
       (`manual`/`ack`), гейт плеера `ap_sound_blocked()`, API
       `audio_sound_block_*`, кнопка `Alert_ButtonSoundMute()`, применение
-      `0x0058` в `Command_vector_ExecutePendingActions()` (раздел 3)
+      `0x005B` в `Command_vector_ExecutePendingActions()` (раздел 3)
 * [ ] учёт `BLOCK_SOUND_LIMIT_CALIB`, `DATA_EXCHANGE`,
       `TURN_ON_BLE/LORA/GPS/GSM`, `TURN_OFF`
 * [ ] приоритеты: аварийный статус важнее информационного (очередь звуков)
@@ -466,7 +466,7 @@ Measure Task (1 с): Vector_Run_Measure() --> измерения + Ble_Run(); Lo
 | Перенос с AT32 | **HAL внутри библиотек не используем**: весь HAL спрятан в макросы `main.h` (USER CODE EM) — `I2C_Master_Transmit/Receive/Mem_*`, `I2C_OK`, `i2c_status_type`, `I2C_IsBusy/I2C_ReConfig`, `SPI_Transmit[_DMA]/SPI_Abort/SPI_OK`, `GPIO_WritePin/PIN_SET/PIN_RESET`, `usart_init → Uart_SetBaudrate`. Поэтому `lis3dh.c`, `bme280_com.c`, `MAX17048.c`, `Gps.c` остались вашими (отличаются только строкой include); HAL виден лишь в `vector_macros.c`, в колбэках (`HAL_SPI_TxCpltCallback` в `LCD_platform.c`) и в сгенерированном кубом коде. `EXINT->polcfg1/2` → `LL_EXTI_*Trig_0_31` |
 | Экран | ST7789P3 **172×320** (`CONFIG_MODEL_LCD 0`), SPI2 8 бит + GPDMA1 Ch8 (Normal), кадр уходит `LCD_writeBulk()` → колбэк DMA → `lv_display_flush_ready`. Байты RGB565 меняются местами (`VECTOR_LCD_SWAP_RGB565`). `HAL_SPI_ErrorCallback` не занимаем (он уже у `spiflash.c`) — залипание порта лечим таймаутом ожидания, всё видно в `lcd_status` |
 | Датчики | I2C1: BME280 (0x76), LIS3DH (0x19), MAX17048 (0x36). Владелец шины — `Measure Task` (`main_vector.c`), чтение раз в секунду (`timer.flag_1s`). Значения → только `Sns_Cfg_struct.Config_common` (в `sensors_status` — счётчики диагностики). Поворот экрана: `ACCEL_INT` (PC11) → только флаг → `lis3dh_update_all()` в потоке → `TFT_Rotation()` |
-| Данные прибора | Экземпляры `Sns_Cfg_struct`, `Cfg_structdef_read`, `tempsensor_calib`, `sys_state.power` определены в `main_vector.c` (стандартный паттерн_main.c). Калибровка температуры выключена (`VECTOR_BME_CALIBRATION 0`): `flash_write_calibration_safe()` в проекте нет |
+| Данные прибора | Экземпляры `Sns_Cfg_struct`, `Cfg_structdef_read`, `sys_state.power` определены в `main_vector.c` (стандартный паттерн_main.c). Калибровка BME280 (`Sns_Cfg_struct.Config_tempcal`: эталоны и поправки температуры/давления) сохраняется в конфиге; сам механизм расчёта выключен (`VECTOR_BME_CALIBRATION 0`) |
 | i18n | Переводы в `Core/translations/*.yml` (ru-RU, en-GB), генерация `Core/update_lang.bat` → `Core/ui/lv_i18n/*`; в UI текст через `_("ключ")`. Описание — `docs/LVGL.md` |
 | Таймеры прибора | Схема автора из Avis оставлена — она рабочая и одинаковая на всех приборах, переводить на `tx_timer` смысла нет: TIM3 1 кГц → `Timer_Tick_1ms()` (декремент `countdown_time[]`, флаги `timer.flag_1ms/10ms/100ms/1s`, счётчики кнопок, таймауты кадров UART), RTC wakeup 1 с → `Timer_Tick_1s()` (декремент `countdown_time_rtc[]`, `working_hours`). Всё обслуживание переехало из `main.c`/`stm32u5xx_it.c` в `main_vector.c` — в CubeMX-файлах осталось по одной строке вызова. Экземпляры `volatile` (пишет ISR, читают потоки). Макросы `START/TEST/RESET/END_TIMER[_RTC]` прежние, из `shared_macros.h` |
 | Борд-инит | `vector_board.[ch]` удалён: тело (`SRAM4`, заморозка `TIM6` под отладчиком, `SD_MODE`, `sf_probe`, `audio_selftest`) переехало в `Vector_Run_Board_Init()` в `main_vector.c` — вне `#if VECTOR_TASKS_ENABLE`, чтобы работало всегда |
@@ -1702,7 +1702,7 @@ Measure Task (1 с): Vector_Run_Measure() --> измерения + Ble_Run(); Lo
       `[FLASH_ADDRESS_START_BOOTLOADER, FLASH_ADDRESS_STOP_BOOTLOADER)` и
       объявленная длина `flash_len` (64-битная арифметика, без переполнения
       `u32`). Запись синхронная в Receiver Task; `int_write_pending` виден
-      мастеру (`0x004E`), занятость -> `CV_ST_BUSY` + exception 0x06.
+      мастеру (`0x0051`), занятость -> `CV_ST_BUSY` + exception 0x06.
       Карта rc: `0 -> CV_ST_OK`, `-1 -> CV_ST_PROT`, `-2 -> CV_ST_VERIFY`,
       `-3 -> CV_ST_ADDR`, `-4 -> CV_ST_IO`; `boot_flash_status` — в лог.
       Эхо 6 байт отдаётся ТОЛЬКО при успехе: на любую ошибку — Modbus
@@ -1716,7 +1716,7 @@ Measure Task (1 с): Vector_Run_Measure() --> измерения + Ble_Run(); Lo
     - **Блокировка звука**: бит `State` собирается как OR трёх источников
       (`exchange`/`manual`/`ack`) в `audio_player.c`; RMW — под `TX_DISABLE`
       (слово `State` пишет и ISR UART5; `Sys_Cfg_Lock` в `reg_set` уже
-      захвачен при 0x10 — вложенный захват запрещён). Регистр `0x0058`
+      захвачен при 0x10 — вложенный захват запрещён). Регистр `0x005B`
       (`hold_write`) вызывает `audio_sound_block_manual()`; кнопка —
       `Alert_ButtonSoundMute()` из `decode_button` (только при активном
       звуковом оповещении, жест меню не съедается); `seq_halt()` снимает

@@ -374,6 +374,26 @@ typedef struct//
 	  uint32_t              working_hours_offset;// сдвиг часового пояса СМЕЩЕНИЕ, а не часы
 }SNS_Working_Type;
 
+/*--------------------------------------------------------------------------------------------------------------
+   LoRa: ключи OTAA и параметры модуля, сохраняемые в конфиге.
+   appkey_com/deveui_com - то, что читает/пишет COM (Command_vector.c,
+   регистры 0x002E/0x0036); рабочую копию внутри модуля держит
+   lora_internal_state_t (Lora_S7678S.c). Размеры фиксированы протоколом
+   (AppKey 16 Б, DevEUI 8 Б), AppEUI в конфиг не входит - он константа модуля.
+   PeriodTimeLora: младший байт - обычный период, старший - аварийный (x10 с). */
+#define SNS_LORA_APPKEY_SIZE	(16u)
+#define SNS_LORA_DEVEUI_SIZE	(8u)
+
+typedef struct//
+{
+	uint8_t					appkey_com[SNS_LORA_APPKEY_SIZE];	// AppKey OTAA (копия для COM)
+	uint8_t					deveui_com[SNS_LORA_DEVEUI_SIZE];	// DevEUI (копия для COM)
+	uint16_t				PeriodTimeLora;						// периоды передачи (норм./авар.)
+	uint16_t				Lora_Config_Flags;					// класс/регион/DR/gpsfix
+	uint32_t				Lora_freq_rx2;						// частота RX2, Гц
+	uint16_t				Lora_dr_rx2;						// DR RX2
+}SNS_Lora_Type;
+
 typedef struct//
 {
 	uint16_t			Build_type;
@@ -395,18 +415,14 @@ typedef struct//
   uint32_t              ProductionDate;                                         // Дата производства
 
   uint32_t				Gps_type_nav;
-  uint16_t				PeriodTimeLora;
-  uint16_t				Lora_Config_Flags;
-  uint32_t				Lora_freq_rx2;
-  uint16_t				Lora_dr_rx2;
 
   uint16_t				current_build_type;
 
   /* --- НЕПОДВИЖНОСТЬ (обездвиженность) и ОЖИДАЕМЫЕ УСТРОЙСТВА КОМПЛЕКТА ---
-     Поля взяты ИЗ Reserve[10] (было 10, осталось 4) - размер SNS_CFG и
-     раскладка CRC НЕ изменились, старый конфиг во flash читается как прежде
-     (в сохранённом Reserve лежали нули = «функция выключена» -> дефолты
-     проставит DefaultConfig только при первом пуске/сбросе к заводским).
+     Поля взяты ИЗ Reserve[10] (было 10, осталось 4).
+     ВНИМАНИЕ: параметры LoRa (PeriodTimeLora/Lora_Config_Flags/Lora_*_rx2)
+     вынесены в Config_lora, поэтому раскладка SNS_CFG изменилась - старый
+     конфиг во flash не пройдёт CRC16 и будет заменён DefaultConfig.
      Настраиваются конфигуратором/меню (экран настроек - TODO автора).      */
   uint16_t              Immobility_Enable;      // 1 = функция «Обездвиженность» включена (Alert_vector)
   uint16_t              Immobility_Window_s;    // сек без движения -> статус «неподвижность» + индикация
@@ -417,9 +433,30 @@ typedef struct//
   uint16_t              Reserve[4];
 }SNS_CFG_Type_common; //Общая струкрутра для сенсоров
 
+/*--------------------------------------------------------------------------------------------------------------
+   Калибровка BME280 (перенесено в SNS_CFG: поправки сохраняются в конфиге).
+   temperature/pressure - эталонные значения, введённые при калибровке:
+     температура - °C (как comp_data.temperature драйвера Bosch);
+     давление    - гПа (как sensors_status.Pressure = comp_data.pressure/1000).
+   *_calib_offset - вычисленные поправки, прибавляются к измерению.
+   flag_temp/flag_pressure - 1 = запрос калибровки (Calib_bme280_Temp/Pressure
+   сбрасывают флаг и считают offset; SaveConfig взводится в Measure Task).
+   КОНТЕКСТ: пишет Measure Task (bme280_measure), читает COM (Command_vector). */
+typedef struct//
+{
+ float		temperature;				// эталон температуры, °C
+ float		pressure;					// эталон давления, гПа
+ float		temperature_calib_offset;	// поправка температуры, °C
+ float		pressure_calib_offset;		// поправка давления, гПа
+ uint16_t 	flag_temp;					// 1 = запрос калибровки температуры
+ uint16_t 	flag_pressure;				// 1 = запрос калибровки давления
+}TEMPSENSOR_CALIB;
+
 typedef struct
-{   
+{
 	SNS_CFG_Type_common   	Config_common;
+	SNS_Lora_Type			Config_lora;
+	TEMPSENSOR_CALIB		Config_tempcal;
 	SNS_Archive_Type 		Config_archive;
 	SNS_Working_Type		Working_data;
 	APPLICATIONLANGUAGE   	application_language;
@@ -427,14 +464,6 @@ typedef struct
 }SNS_CFG; //Общая струкрутра для сенсоров
 extern SNS_CFG Sns_Cfg_struct;
 extern SNS_CFG Cfg_structdef_read;
-
-//===========================================================================================================================
-typedef struct//
-{
-	float		temperature;
-	uint16_t 	flag;
-}TEMPSENSOR_CALIB;
-extern TEMPSENSOR_CALIB tempsensor_calib;
 //===========================================================================================================================
 /* ==========================================================================
  * Единое состояние системы (заменяет sys_state.power/sys_state.soft_reset/sys_state.process)
@@ -476,5 +505,61 @@ typedef struct
 
 extern sys_state_t sys_state;
 
+//===========================================================================================================================
+/* ==========================================================================
+ * Датчики на I2C1: BME280 (0x76), LIS3DH (0x19), MAX17048 (0x36).
+ * Перенесено из main_vector.h: тип нужен карте COM-регистров
+ * (Command_vector.c) и слою индикации, поэтому живёт вместе с общими типами.
+ * Владелец шины - поток Measure Task: чтение только из sensors_read(),
+ * мьютекс не нужен. Микросхемы выключаются CONFIG_BME / CONFIG_LIS3DH /
+ * CONFIG_MAX17048. Всё состояние - ОДНА структура sensors_status:
+ * счётчики диагностики шины + runtime-данные, которые НЕ хранятся в
+ * конфигурации (оси акселерометра, падение, ориентация/поворот экрана).
+ * Экземпляр - main_vector.c.
+ * ========================================================================== */
+
+/* Биты sensors_status.Sensors_ok: какие микросхемы ответили при init. */
+#define SENSORS_OK_BME        (1u)
+#define SENSORS_OK_LIS3DH     (2u)
+#define SENSORS_OK_MAX17048   (4u)
+
+typedef struct
+{
+  volatile uint32_t cnt_init_ok;        /* сколько модулей поднялось         */
+  volatile uint32_t cnt_bme_reads;      /* успешных чтений BME280            */
+  volatile uint32_t cnt_accel_reads;    /* обновлений кэша акселерометра     */
+  volatile uint32_t cnt_battery_reads;  /* чтений MAX17048                   */
+  volatile uint32_t cnt_rotation_events;/* событий смены ориентации          */
+  volatile uint32_t cnt_read_ms;        /* длительность последнего чтения, мс*/
+  volatile uint32_t last_read_ms;       /* метка последнего sensors_read()   */
+
+  /* LIS3DH: последние оси, g (+-4g, HR 12 бит). Runtime-данные: во flash не
+     сохраняются, читаются LVGL/COM-модулем напрямую, без I2C.              */
+  volatile float    Accel_x;
+  volatile float    Accel_y;
+  volatile float    Accel_z;
+
+  /* Ориентация и поворот экрана - источник истины ЗДЕСЬ (из SNS_CFG
+     перенесены сюда); Screen_rotation читает TFT_Rotation() в Measure Task. */
+  volatile uint8_t  Orientation;        /* lis3dh_orientation_t              */
+  volatile uint8_t  Screen_rotation;    /* 0 или 2 -> TFT_Rotation()         */
+
+  /* Падение (free-fall, генератор INT2 LIS3DH, латч): fall_detected ставит
+     sensors_read(), снимает sensors_fall_event(); счётчик - с включения.   */
+  volatile uint8_t  fall_detected;
+  volatile uint32_t cnt_fall_events;
+
+  /* --- ИЗМЕРЕННЫЕ ДАННЫЕ (решение автора: всё СЧИТАННОЕ живёт здесь,
+     в SNS_CFG остаётся только то, что сохраняется в конфигурацию).        */
+  volatile uint16_t battery_charge_percent; /* MAX17048: заряд, %            */
+  volatile uint16_t battery_charge_volt;    /* MAX17048: напряжение, мВ      */
+  volatile uint8_t  Sensors_ok;             /* биты SENSORS_OK_*             */
+  volatile uint8_t  Sensors_reserve;
+  volatile float    Temperature;            /* BME280: °C×100 (индикация /100) */
+  volatile float    Humidity;               /* BME280: %×1024                */
+  volatile float    Pressure;               /* BME280: гПа×10                */
+} sensors_status_t;
+
+extern volatile sensors_status_t sensors_status;
 
 #endif /* __SHARED_TYPES_H */

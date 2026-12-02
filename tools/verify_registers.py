@@ -43,7 +43,7 @@ DEFAULT_SRC = os.path.join("Core", "VectorLib", "Src", "Command_vector.c")
 
 ARRAY_SIZES = {"CV_APPKEY_SIZE": 16, "CV_DEVEUI_SIZE": 8,
                "SZ_APPKEY": 16, "SZ_DEVEUI": 8}
-OBJ_NAMES = {"OBJ_APPKEY": "appkey", "OBJ_DEVEUI": "deveui_com",
+OBJ_NAMES = {"OBJ_LORA": "lora", "OBJ_TEMPCAL": "tempcal",
              "OBJ_CFG": "application_language"}
 
 # Plain settings, no side effects - safe to poke and restore.
@@ -67,18 +67,19 @@ SAFE_WRITE = {
     0x0024: 0x0A00,  # Archiveinterval
     0x0025: 0x0000,  # ArchiveRecording
     0x002B: 0x0000,  # temperature calib (float lo)
-    0x002D: 0x0000,  # flag
+    0x002D: 0x0000,  # flag_temp (0 = не запускать калибровку)
+    0x002E: 0x0000,  # pressure calib (float lo)
 }
 
 # Never touch: erase / save / apply / reset / power / identity.
 FORBIDDEN = {
     0x0001, 0x0002, 0x0007, 0x0008, 0x0009, 0x000A,
     0x0020, 0x0022, 0x0026, 0x0028,
-    0x0040, 0x0041, 0x0043, 0x0045, 0x0047,
-    0x0049, 0x004A, 0x004B, 0x004C, 0x004D, 0x004E, 0x004F,
-    0x0050, 0x0052, 0x0053, 0x0054, 0x0055, 0x0056, 0x0057, 0x0058,
+    0x0043, 0x0044, 0x0046, 0x0048, 0x004A,
+    0x004C, 0x004D, 0x004E, 0x004F, 0x0050, 0x0051, 0x0052,
+    0x0053, 0x0055, 0x0056, 0x0057, 0x0058, 0x0059, 0x005A, 0x005B,
 }
-FORBIDDEN_RANGES = [(0x002E, 0x0039)]   # appkey + deveui
+FORBIDDEN_RANGES = [(0x0031, 0x003C)]   # appkey + deveui
 
 
 def array_body(text, name):
@@ -340,7 +341,7 @@ def check_holes(mb, rows, func, rep):
     covered = set()
     for r in rows:
         covered.update(range(r["addr"], r["addr"] + r["span"]))
-    for a in (0x0000, 0x001F, 0x003A, 0x003F, 0x0059, 0x00FF, 0x0F00):
+    for a in (0x0000, 0x003D, 0x005D, 0x0070, 0x00FF, 0x0F00):
         if a in covered:
             continue
         try:
@@ -357,10 +358,10 @@ def check_write(mb, rows, rep):
     print("\n== write / read back (NO RESTORE, SAFE_WRITE values) ==")
 
     busy = []
-    for a, nm in ((0x0049, "erase_req"), (0x004A, "save_config"),
-                  (0x004B, "save_config_default"), (0x004C, "load_config_default"),
-                  (0x004D, "fw_apply_req"), (0x004E, "int_write_pending"),
-                  (0x004F, "ext_write_pending")):
+    for a, nm in ((0x004C, "erase_req"), (0x004D, "save_config"),
+                  (0x004E, "save_config_default"), (0x004F, "load_config_default"),
+                  (0x0050, "fw_apply_req"), (0x0051, "int_write_pending"),
+                  (0x0052, "ext_write_pending")):
         try:
             v = mb.read(0x03, a, 1)
         except MbError:

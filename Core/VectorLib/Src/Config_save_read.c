@@ -837,10 +837,14 @@ void DefaultConfig(SNS_CFG *pSnsCfg)
 	pSnsCfg->Config_common.Devices_Expected       = ALERT_DEVICES_EXPECTED_DEF;
 	pSnsCfg->Config_common.Alert_Flags            = ALERT_CFG_IMMOB_SOUND;
 	//----------------------------------------------------------------------------
+	// Калибровка BME280: поправки живут в SNS_CFG (Config_tempcal). При первом
+	// пуске/сбросе к заводским калибровка не выполнялась - все поля нулевые.
+	memset(&pSnsCfg->Config_tempcal, 0, sizeof(pSnsCfg->Config_tempcal));
+	//----------------------------------------------------------------------------
 	// Настройка Lora
 #if CONFIG_LORA
 	Lora_Cfg_ApplyDefaults(pSnsCfg);
-	pSnsCfg->Config_common.PeriodTimeLora |= TIME_RTC_LORA_DATA_SET;			// Период сообщений
-	pSnsCfg->Config_common.PeriodTimeLora |= (TIME_RTC_LORA_DATA_SET<<8)/3;	// Период аварийный сообщ
+	pSnsCfg->Config_lora.PeriodTimeLora |= TIME_RTC_LORA_DATA_SET;			// Период сообщений
+	pSnsCfg->Config_lora.PeriodTimeLora |= (TIME_RTC_LORA_DATA_SET<<8)/3;	// Период аварийный сообщ
 #endif
 }

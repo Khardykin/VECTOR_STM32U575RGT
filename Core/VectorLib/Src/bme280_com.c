@@ -4,13 +4,16 @@
   * @brief   BME280 (I2C1, 0x76): температура/влажность/давление (CONFIG_BME)
   *
   *          Обёртка над вендорным Src/BME280/bme280.c (Bosch). API:
-  *          bme280_init_com(), bme280_measure(sensors_status_t*) - 0 = данные обновлены
+  *          bme280_init_com(), bme280_measure() - 0 = данные обновлены
   *          (Temperature/Humidity/Pressure в sensors_status), 1 = не готово,
-  *          <0 = ошибка; Calib_bme280_Temp() - калибровка температуры (при
-  *          VECTOR_BME_CALIBRATION 0 выключена). Владелец шины - Measure Task:
-  *          init из sensors_init(), измерение раз в секунду из sensors_read()
-  *          (main_vector.c); серия ошибок -> Vector_Search_Temp_Start()
-  *          (weak-заглушка). Живость чипа - бит SENSORS_OK_BME.
+  *          <0 = ошибка. Калибровка (VECTOR_BME_CALIBRATION): Calib_bme280_Temp()
+  *          и Calib_bme280_Pressure() по флагу flag_temp/flag_pressure считают
+  *          поправки и кладут их в Sns_Cfg_struct.Config_tempcal (сохраняются
+  *          в конфиге); измерение прибавляет поправки. Владелец шины - Measure
+  *          Task: init из sensors_init(), измерение раз в секунду из
+  *          sensors_read() (main_vector.c); серия ошибок ->
+  *          Vector_Search_Temp_Start() (weak-заглушка). Живость чипа -
+  *          бит SENSORS_OK_BME.
   ******************************************************************************
   */
 /* Инклуды проекта - В ОДНОМ МЕСТЕ (агрегатор main_vector.h): bme280_com.h
@@ -151,12 +154,17 @@ int8_t bme280_measure(void) /* pSnsCfg не используется - данн�
 		rslt = bme280_get_sensor_data(BME280_ALL, &comp_data, &dev);
 
 #if VECTOR_BME_CALIBRATION
+		/* Калибровка по запросу COM: эталон задан регистром, поправка
+		   считается здесь и хранится в Config_tempcal (см. Calib_bme280_*). */
 		Calib_bme280_Temp(comp_data.temperature);
-		comp_data.temperature = comp_data.temperature + sensors_status.Temperature_calib_offset;
+		Calib_bme280_Pressure(comp_data.pressure / 1000.0f);
 #endif
-		sensors_status.Temperature = comp_data.temperature;   /*  */      /* T C  */
-		sensors_status.Humidity = comp_data.humidity;         /*  */           /* %   */
-		sensors_status.Pressure = comp_data.pressure/1000.0;  /*  */          /* hPa: 1 мм рт. ст. = 133,3 Па*/
+		/* Поправки применяются всегда (0 = калибровка не выполнялась). */
+		sensors_status.Temperature = comp_data.temperature
+		                           + Sns_Cfg_struct.Config_tempcal.temperature_calib_offset;  /* T C */
+		sensors_status.Humidity = comp_data.humidity;                                   /* %   */
+		sensors_status.Pressure = (comp_data.pressure / 1000.0f)
+		                        + Sns_Cfg_struct.Config_tempcal.pressure_calib_offset;  /* hPa */
 		return 0;
 	}
 	else{
@@ -176,21 +184,52 @@ int8_t bme280_measure(void) /* pSnsCfg не используется - данн�
 
 //===========================================================================================================================
 #if VECTOR_BME_CALIBRATION
+/* Калибровка температуры BME280. КОНТЕКСТ: Measure Task (bme280_measure).
+   Эталон temperature и флаг flag_temp задаёт COM (holding 0x002B/0x002D).
+   Считает поправку = эталон - измеренное, кладёт в Config_tempcal
+   (сохраняется в конфиге) и взводит SaveConfig. */
 void Calib_bme280_Temp(float temperature)
 {
-	float calib_t = tempsensor_calib.temperature - temperature;
-	if(tempsensor_calib.flag == 0){
+	TEMPSENSOR_CALIB *cal = &Sns_Cfg_struct.Config_tempcal;
+	float calib_t;
+
+	if(cal->flag_temp == 0u){
 		return;
 	}
-	tempsensor_calib.flag = 0;
-	if(tempsensor_calib.temperature == 0.0){
-		calib_t = 0.0;
+	cal->flag_temp = 0u;
+
+	calib_t = cal->temperature - temperature;
+	if(cal->temperature == 0.0f){
+		calib_t = 0.0f;
 	}
 
-	sensors_status.Temperature_calib_offset = calib_t; // Приведение вашей переменной calib_t
+	cal->temperature_calib_offset = calib_t;
 
-	// Вызов флага о сохранение параметров
-	// сюда SaveConfig
+	/* Сохранить конфиг штатным писателем Measure Task (Vector_RunFlashMemory). */
+	cmd_state.save_config = 1u;
+}
+
+/* Калибровка давления BME280 (аналог Calib_bme280_Temp). Эталон pressure и
+   флаг flag_pressure - COM (holding 0x002E/0x0030), единицы - гПа (как
+   sensors_status.Pressure). КОНТЕКСТ: Measure Task. */
+void Calib_bme280_Pressure(float pressure)
+{
+	TEMPSENSOR_CALIB *cal = &Sns_Cfg_struct.Config_tempcal;
+	float calib_p;
+
+	if(cal->flag_pressure == 0u){
+		return;
+	}
+	cal->flag_pressure = 0u;
+
+	calib_p = cal->pressure - pressure;
+	if(cal->pressure == 0.0f){
+		calib_p = 0.0f;
+	}
+
+	cal->pressure_calib_offset = calib_p;
+
+	cmd_state.save_config = 1u;
 }
 #endif /* VECTOR_BME_CALIBRATION */
 

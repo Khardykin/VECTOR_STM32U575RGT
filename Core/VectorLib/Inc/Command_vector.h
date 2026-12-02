@@ -53,9 +53,8 @@ enum
 #define OBJ_ARCHIVE  1u   /* Sns_Cfg_struct.Config_archive             */
 #define OBJ_WORKING  2u   /* Sns_Cfg_struct.Working_data               */
 #define OBJ_CFG      3u   /* Sns_Cfg_struct (application_language)     */
-#define OBJ_TEMPCAL  4u   /* tempsensor_calib                          */
-#define OBJ_APPKEY   5u   /* appkey[16]                                */
-#define OBJ_DEVEUI   6u   /* deveui_com[8]                             */
+#define OBJ_TEMPCAL  4u   /* Sns_Cfg_struct.Config_tempcal             */
+#define OBJ_LORA     5u   /* Sns_Cfg_struct.Config_lora (ключи/параметры LoRa) */
 #define OBJ_DEVICE   7u   /* Connected_device                          */
 #define OBJ_SENSORS  8u   /* sensors_status                            */
 #define OBJ_CMD      9u   /* cmd_state                                 */
@@ -142,8 +141,8 @@ void Command_vector_ExecutePendingActions(void);
 void command_message(void);
 
 /* Key field sizes are fixed by the protocol, not by CONFIG_LORA.
-   appkey[16] -> 8 registers, deveui_com[8] -> 4 registers.        */
-#define CV_APPKEY_SIZE  16u
-#define CV_DEVEUI_SIZE   8u
+   appkey_com[16] -> 8 registers, deveui_com[8] -> 4 registers.    */
+#define CV_APPKEY_SIZE  SNS_LORA_APPKEY_SIZE
+#define CV_DEVEUI_SIZE  SNS_LORA_DEVEUI_SIZE
 
 #endif /* COMMAND_VECTOR_H */

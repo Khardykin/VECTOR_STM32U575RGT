@@ -14,8 +14,8 @@
 
 /* ==========================================================================
  * Backing objects (declared by the project headers):
- *   Sns_Cfg_struct, Connected_device, tempsensor_calib, sys_state
- *   sensors_status; appkey / deveui_com only when CONFIG_LORA
+ *   Sns_Cfg_struct (Config_common/Config_lora/Config_tempcal/
+ *   Config_archive/Working_data), Connected_device, sys_state, sensors_status
  * ========================================================================== */
 
 cmd_state_t cmd_state;
@@ -24,28 +24,13 @@ cmd_state_t cmd_state;
 /* ==========================================================================
  * LoRa key fields.
  *
- * appkey[16] and deveui_com[8] are defined by the LoRa module and exist only
- * when CONFIG_LORA == 1. With LoRa off the register map must stay intact, so
- * the fields are backed by local RAM stubs: reads return zero, writes are
- * accepted but not persisted. Sizes come from the protocol (CV_*_SIZE).
+ * appkey_com[16] and deveui_com[8] live in Sns_Cfg_struct.Config_lora
+ * (shared_types.h): the register map is intact regardless of CONFIG_LORA,
+ * reads/writes go straight to the configuration and are persisted with it.
+ * The working copy inside the LoRa module is lora_internal_state_t
+ * (Lora_S7678S.c), synchronised by Lora_InitAppkey()/Lora_InitDeveui().
+ * Sizes come from the protocol (CV_*_SIZE).
  * ========================================================================== */
-#if CONFIG_LORA
-
-#define CV_APPKEY_PTR   appkey
-#define CV_DEVEUI_PTR   deveui_com
-
-typedef char cv_appkey_size_chk[(sizeof(appkey)     == CV_APPKEY_SIZE) ? 1 : -1];
-typedef char cv_deveui_size_chk[(sizeof(deveui_com) == CV_DEVEUI_SIZE) ? 1 : -1];
-
-#else
-
-static uint8_t cv_appkey_stub[CV_APPKEY_SIZE];
-static uint8_t cv_deveui_stub[CV_DEVEUI_SIZE];
-
-#define CV_APPKEY_PTR   cv_appkey_stub
-#define CV_DEVEUI_PTR   cv_deveui_stub
-
-#endif /* CONFIG_LORA */
 
 /* ==========================================================================
  * com_map - holding registers, sequential from 0x0001.
@@ -53,6 +38,7 @@ static uint8_t cv_deveui_stub[CV_DEVEUI_SIZE];
  * ========================================================================== */
 
 #define CM(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(SNS_CFG_Type_common,f), (t), 0u, OBJ_COMMON }
+#define CL(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(SNS_Lora_Type,f),      (t), 0u, OBJ_LORA }
 #define AR(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(SNS_Archive_Type,f),    (t), 0u, OBJ_ARCHIVE }
 #define WK(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(SNS_Working_Type,f),    (t), 0u, OBJ_WORKING }
 #define TC(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(TEMPSENSOR_CALIB,f),    (t), 0u, OBJ_TEMPCAL }
@@ -65,7 +51,6 @@ static uint8_t cv_deveui_stub[CV_DEVEUI_SIZE];
 /* Arrays: element count is the only extra datum. */
 #define TC_N(f,a,t,n) { (uint16_t)(a), (uint16_t)offsetof(TEMPSENSOR_CALIB,f), (t), (n), OBJ_TEMPCAL }
 #define ST_N(f,a,t,n) { (uint16_t)(a), (uint16_t)offsetof(sensors_status_t,f), (t), (n), OBJ_SENSORS }
-#define ARR(a,t,n,obj) { (uint16_t)(a), 0u, (t), (n), (obj) }
 
 static const reg_map_t com_map[] =
 {
@@ -84,10 +69,10 @@ static const reg_map_t com_map[] =
   CM(battery_charge_volt_lim_1, 0x0010, T_U16),
   CM(battery_charge_volt_lim_2, 0x0011, T_U16),
   CM(Gps_type_nav,              0x0012, T_U32),
-  CM(PeriodTimeLora,            0x0014, T_U16),
-  CM(Lora_Config_Flags,         0x0015, T_U16),
-  CM(Lora_freq_rx2,             0x0016, T_U32),
-  CM(Lora_dr_rx2,               0x0018, T_U16),
+  CL(PeriodTimeLora,            0x0014, T_U16),
+  CL(Lora_Config_Flags,         0x0015, T_U16),
+  CL(Lora_freq_rx2,             0x0016, T_U32),
+  CL(Lora_dr_rx2,               0x0018, T_U16),
   CM(Immobility_Enable,         0x0019, T_U16),
   CM(Immobility_Window_s,       0x001A, T_U16),
   CM(Immobility_PreAlarm_s,     0x001B, T_U16),
@@ -105,48 +90,55 @@ static const reg_map_t com_map[] =
 
   { 0x002Au, (uint16_t)offsetof(SNS_CFG, application_language), T_ENUM, 0u, OBJ_CFG },
 
-  TC_N(temperature,             0x002B, T_FLT4, 1),   /* one float  */
-  TC(flag,                      0x002D, T_U16),
+  TC_N(temperature,             0x002B, T_FLT4, 1),   /* эталон калибровки, °C */
+  TC(flag_temp,                 0x002D, T_U16),       /* 1 = калибровать температуру */
+  /* --- калибровка давления BME280 (Sns_Cfg_struct.Config_tempcal) ------
+     Регистры задают ЭТАЛОН давления (гПа); смещение вычисляется в Measure
+     Task и хранится в конфиге (регистром не выставляется).                */
+  TC_N(pressure,                0x002E, T_FLT4, 1),   /* эталон, гПа    */
+  TC(flag_pressure,             0x0030, T_U16),       /* 1 = калибровать давление */
 
-  ARR(0x002E, T_STR, CV_APPKEY_SIZE, OBJ_APPKEY),          /* 16 bytes   */
-  ARR(0x0036, T_STR, CV_DEVEUI_SIZE, OBJ_DEVEUI),          /*  8 bytes   */
+  { 0x0031u, (uint16_t)offsetof(SNS_Lora_Type, appkey_com),
+    T_STR, CV_APPKEY_SIZE, OBJ_LORA },                      /* 16 bytes   */
+  { 0x0039u, (uint16_t)offsetof(SNS_Lora_Type, deveui_com),
+    T_STR, CV_DEVEUI_SIZE, OBJ_LORA },                      /*  8 bytes   */
 
-  CS(flash_target,              0x0040, T_U16),
-  CS(flash_addr,                0x0041, T_U32),
-  CS(flash_len,                 0x0043, T_U32),
-  CS(flash_key,                 0x0045, T_U32),
-  CS(flash_status,              0x0047, T_U16),
-  CS(erase_mode,                0x0048, T_U16),
-  CS(erase_req,                 0x0049, T_U8),
-  CS(save_config,               0x004A, T_U8),
-  CS(save_config_default,       0x004B, T_U8),
-  CS(load_config_default,       0x004C, T_U8),
-  CS(fw_apply_req,              0x004D, T_U8),
-  CS(int_write_pending,         0x004E, T_U8),
-  CS(ext_write_pending,         0x004F, T_U8),
-  CS(write_addr,                0x0050, T_U32),
-  CS(write_len,                 0x0052, T_U16),
+  CS(flash_target,              0x0043, T_U16),
+  CS(flash_addr,                0x0044, T_U32),
+  CS(flash_len,                 0x0046, T_U32),
+  CS(flash_key,                 0x0048, T_U32),
+  CS(flash_status,              0x004A, T_U16),
+  CS(erase_mode,                0x004B, T_U16),
+  CS(erase_req,                 0x004C, T_U8),
+  CS(save_config,               0x004D, T_U8),
+  CS(save_config_default,       0x004E, T_U8),
+  CS(load_config_default,       0x004F, T_U8),
+  CS(fw_apply_req,              0x0050, T_U8),
+  CS(int_write_pending,         0x0051, T_U8),
+  CS(ext_write_pending,         0x0052, T_U8),
+  CS(write_addr,                0x0053, T_U32),
+  CS(write_len,                 0x0055, T_U16),
 
-  SS(soft_reset,                0x0053, T_U8),
-  SS(power,                     0x0054, T_ENUM),
-  SS(process,                   0x0055, T_ENUM),
-  SS(fw_pending,                0x0056, T_U8),
-  SS(data_exchange,             0x0057, T_U8),
-  SS(block_sound,               0x0058, T_U8),
-  CS(audio_reload_pending,      0x0059, T_U8),
+  SS(soft_reset,                0x0056, T_U8),
+  SS(power,                     0x0057, T_ENUM),
+  SS(process,                   0x0058, T_ENUM),
+  SS(fw_pending,                0x0059, T_U8),
+  SS(data_exchange,             0x005A, T_U8),
+  SS(block_sound,               0x005B, T_U8),
+  CS(audio_reload_pending,      0x005C, T_U8),
 
   /* Тест звука: req/stop - заявки (движок сбрасывает сам), остальное R/O. */
-  SN(req,                       0x0060, T_U8),
-  SN(stop,                      0x0061, T_U8),
-  SN(index,                     0x0062, T_U16),
-  SN(repeats,                   0x0063, T_U8),
-  SN(loop,                      0x0064, T_U8),
-  SN(active,                    0x0065, T_U8),
-  SN(source,                    0x0066, T_U8),
-  SN(last_index,                0x0067, T_U16),
-  SN(cnt_start,                 0x0068, T_U32),
-  SN(cnt_done,                  0x006A, T_U32),
-  SN(count,                     0x006C, T_U16),   /* звуков в образе (R)     */
+  SN(req,                       0x0063, T_U8),
+  SN(stop,                      0x0064, T_U8),
+  SN(index,                     0x0065, T_U16),
+  SN(repeats,                   0x0066, T_U8),
+  SN(loop,                      0x0067, T_U8),
+  SN(active,                    0x0068, T_U8),
+  SN(source,                    0x0069, T_U8),
+  SN(last_index,                0x006A, T_U16),
+  SN(cnt_start,                 0x006B, T_U32),
+  SN(cnt_done,                  0x006D, T_U32),
+  SN(count,                     0x006F, T_U16),   /* звуков в образе (R)     */
 
   { 0u, 0u, 0u, 0u, 0u }
 };
@@ -165,21 +157,23 @@ static const reg_map_t in_map[] =
   ST_N(Accel_x,                 0x000D, T_FLT4, 1),
   ST_N(Accel_y,                 0x000F, T_FLT4, 1),
   ST_N(Accel_z,                 0x0011, T_FLT4, 1),
-  ST_N(Temperature_calib_offset,0x0013, T_FLT4, 1),
-  ST(cnt_init_ok,               0x0015, T_U32),
-  ST(cnt_bme_reads,             0x0017, T_U32),
-  ST(cnt_accel_reads,           0x0019, T_U32),
-  ST(cnt_battery_reads,         0x001B, T_U32),
-  ST(cnt_rotation_events,       0x001D, T_U32),
-  ST(cnt_fall_events,           0x001F, T_U32),
-  ST(cnt_read_ms,               0x0021, T_U32),
-  ST(last_read_ms,              0x0023, T_U32),
-  DV(dev_id,                    0x0025, T_U16),
-  DV(State,                     0x0026, T_U32),
-  DV(StateErr,                  0x0028, T_U32),
-  DV(battery_charge_percent,    0x002A, T_U16),
-  DV(HardwareVersion,           0x002B, T_U16),
-  DV(FirmwareVersion,           0x002C, T_U16),
+  /* Поправки калибровки: источник - Config_tempcal (SNS_CFG), только чтение. */
+  TC_N(temperature_calib_offset,0x0013, T_FLT4, 1),   /* 0x0013-0x0014 */
+  TC_N(pressure_calib_offset,   0x0015, T_FLT4, 1),   /* 0x0015-0x0016 */
+  ST(cnt_init_ok,               0x0017, T_U32),
+  ST(cnt_bme_reads,             0x0019, T_U32),
+  ST(cnt_accel_reads,           0x001B, T_U32),
+  ST(cnt_battery_reads,         0x001D, T_U32),
+  ST(cnt_rotation_events,       0x001F, T_U32),
+  ST(cnt_fall_events,           0x0021, T_U32),
+  ST(cnt_read_ms,               0x0023, T_U32),
+  ST(last_read_ms,              0x0025, T_U32),
+  DV(dev_id,                    0x0027, T_U16),
+  DV(State,                     0x0028, T_U32),
+  DV(StateErr,                  0x002A, T_U32),
+  DV(battery_charge_percent,    0x002C, T_U16),
+  DV(HardwareVersion,           0x002D, T_U16),
+  DV(FirmwareVersion,           0x002E, T_U16),
 
   { 0u, 0u, 0u, 0u, 0u }
 };
@@ -281,9 +275,8 @@ static volatile void *obj_ptr(uint8_t obj)
     case OBJ_ARCHIVE: return (volatile void *)&Sns_Cfg_struct.Config_archive;
     case OBJ_WORKING: return (volatile void *)&Sns_Cfg_struct.Working_data;
     case OBJ_CFG:     return (volatile void *)&Sns_Cfg_struct;
-    case OBJ_TEMPCAL: return (volatile void *)&tempsensor_calib;
-    case OBJ_APPKEY:  return (volatile void *)CV_APPKEY_PTR;
-    case OBJ_DEVEUI:  return (volatile void *)CV_DEVEUI_PTR;
+    case OBJ_TEMPCAL: return (volatile void *)&Sns_Cfg_struct.Config_tempcal;
+    case OBJ_LORA:    return (volatile void *)&Sns_Cfg_struct.Config_lora;
     case OBJ_DEVICE:  return (volatile void *)&Connected_device;
     case OBJ_SENSORS: return (volatile void *)&sensors_status;
     case OBJ_CMD:     return (volatile void *)&cmd_state;

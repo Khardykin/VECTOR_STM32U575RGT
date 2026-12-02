@@ -118,10 +118,9 @@ static uint32_t alert_tick_ms = 0;
  *
  *   Sns_Cfg_struct      рабочий конфиг и состояние: Status/StateErr, данные
  *                       датчиков (Temperature/Humidity/Pressure), батарея,
- *                       серийный номер, параметры LoRa. Сюда пишет
- *                       bme280_measure(), отсюда читают модули обмена.
- *   tempsensor_calib    калибровка температуры BME280 (VECTOR_BME_CALIBRATION 0
- *                       -> пока не используется).
+ *                       серийный номер, параметры LoRa и калибровка BME280
+ *                       (Config_tempcal). Сюда пишет bme280_measure(),
+ *                       отсюда читают модули обмена.
  *   sys_state.power         прибор включён/выключен (DEVICE_TURNED).
  *
  * ВАЖНО: до Vector_Run_Pre_Init() Sns_Cfg_struct zero-init (статусы сброшены).
@@ -130,10 +129,10 @@ static uint32_t alert_tick_ms = 0;
  * дополнительно выставляются по флагам сборки CONFIG_*.                   */
 SNS_CFG          Sns_Cfg_struct;
 SNS_CFG          Cfg_structdef_read;
-TEMPSENSOR_CALIB tempsensor_calib;
 SNS_Dev_Type     Connected_device;   /* свод подключённого под-устройства AVIS*/
 BLE_TELEMETRY    Ble_telemetry;      /* телеметрия BLE-окружения (маяки/СИЗ/признак AVIS)*/
-uint8_t          deveui_com[8];      /* копия DevEUI для модулей COM/LTE*/
+/* DevEUI/AppKey для COM теперь живут в конфиге: Sns_Cfg_struct.Config_lora
+   (appkey_com/deveui_com, shared_types.h). */
 
 /* --------------------------------------------------------------- потоки ----
  * Приоритеты (в ThreadX МЕНЬШЕ = выше): Audio Player = 10, Receiver = 12,
@@ -1308,8 +1307,8 @@ __attribute__((weak)) void Lora_Run(void)
 
 		/* В Avis здесь была проверка READ_PIN_OUT(WRLS_ON) - общего пина питания
 		   радио на этой плате нет, поэтому её нет.                             */
-		uint16_t time_data_set   = (uint16_t)((Sns_Cfg_struct.Config_common.PeriodTimeLora & 0xFF) * 10);
-		uint16_t time_data_set_a = (uint16_t)(((Sns_Cfg_struct.Config_common.PeriodTimeLora >> 8) & 0xFF) * 10);
+		uint16_t time_data_set   = (uint16_t)((Sns_Cfg_struct.Config_lora.PeriodTimeLora & 0xFF) * 10);
+		uint16_t time_data_set_a = (uint16_t)(((Sns_Cfg_struct.Config_lora.PeriodTimeLora >> 8) & 0xFF) * 10);
 
 		if(TEST_STATUS_COMMON_BIT(ST_COMMON_BIT_TURN_ON_LORA)){
 			if((get_state_init_flag_lora() == 0) && (!TEST_TIMER_RUN_RTC(TIMER_RTC_LORA_DATA_INIT)) && (!TEST_TIMER_RTC(TIMER_RTC_LORA_DATA_INIT))){

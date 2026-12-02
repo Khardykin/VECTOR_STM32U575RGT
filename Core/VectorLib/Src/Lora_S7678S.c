@@ -279,9 +279,20 @@ typedef struct {
     uint8_t  motion_activity;
     uint8_t  motion_valid;
 
+    /* Ключи OTAA модуля (рабочая копия). DevEUI вычисляется из серийника
+       (Lora_InitDeveui), AppEUI/AppKey - заводские значения (как раньше
+       глобальные deveui/appeui/appkey). Для COM - Sns_Cfg_struct.Config_lora. */
+    uint8_t  deveui[8];
+    uint8_t  appeui[8];
+    uint8_t  appkey[16];
 } lora_internal_state_t;
 
-static lora_internal_state_t lora = {0};
+static lora_internal_state_t lora =
+{
+    .appeui = {0x71, 0xB3, 0xD5, 0x7E, 0xD0, 0x00, 0x05, 0x91},
+    .appkey = {0xC1, 0xFE, 0x94, 0xB0, 0xF5, 0xF6, 0xA5, 0x0E,
+               0x83, 0x01, 0x5B, 0x3C, 0x45, 0xC9, 0x33, 0xA9},
+};
 
 //===========================================================================================================================
 // ВХОДНЫЕ ДАННЫЕ МОДУЛЯ (решение автора, PLAN п.63): ЕДИНСТВЕННЫЙ мост во
@@ -353,9 +364,9 @@ void Lora_UpdateInputData(void)
                                  + Sns_Cfg_struct.Working_data.working_hours);
     lora_in.battery_pct = (uint8_t)((sensors_status.battery_charge_percent > 100u)
                                     ? 100u : sensors_status.battery_charge_percent);
-    lora_in.period_norm_s  = (uint16_t)((Sns_Cfg_struct.Config_common.PeriodTimeLora & 0xFFu) * 10u);
-    lora_in.period_alarm_s = (uint16_t)(((Sns_Cfg_struct.Config_common.PeriodTimeLora >> 8) & 0xFFu) * 10u);
-    lora_in.cfg_flags = Sns_Cfg_struct.Config_common.Lora_Config_Flags;
+    lora_in.period_norm_s  = (uint16_t)((Sns_Cfg_struct.Config_lora.PeriodTimeLora & 0xFFu) * 10u);
+    lora_in.period_alarm_s = (uint16_t)(((Sns_Cfg_struct.Config_lora.PeriodTimeLora >> 8) & 0xFFu) * 10u);
+    lora_in.cfg_flags = Sns_Cfg_struct.Config_lora.Lora_Config_Flags;
     lora_in.serial    = ((uint32_t)Sns_Cfg_struct.Config_common.SerialHi << 16)
                       | (uint32_t)Sns_Cfg_struct.Config_common.SerialLo;
     lora_in.hw_ver    = (uint8_t)Sns_Cfg_struct.Config_common.HardwareVersion;
@@ -490,10 +501,6 @@ static const uint32_t lora_frequency_table[2][LORA_MAX_CHANNELS] = {
 
 static uint8_t lora_current_region = LORA_REGION_EU868;
 
-uint8_t deveui[8] = {0};
-uint8_t appeui[8] = {0x71, 0xB3, 0xD5, 0x7E, 0xD0, 0x00, 0x05, 0x91};
-uint8_t appkey[16] = {0xC1, 0xFE, 0x94, 0xB0, 0xF5, 0xF6, 0xA5, 0x0E, 0x83, 0x01, 0x5B, 0x3C, 0x45, 0xC9, 0x33, 0xA9};
-
 Message_buffer_uart_lora buffer_uart_lora = {0};
 
 //===========================================================================================================================
@@ -571,7 +578,7 @@ static uint16_t Lora_Cfg_BuildFlags(uint8_t is_saved, uint8_t is_class_c, uint8_
 
 static void Lora_Cfg_UpdateClass(uint8_t is_class_c)
 {
-    uint16_t *flags_ptr = &Sns_Cfg_struct.Config_common.Lora_Config_Flags;
+    uint16_t *flags_ptr = &Sns_Cfg_struct.Config_lora.Lora_Config_Flags;
 
     if (is_class_c) {
         SETBIT(*flags_ptr, LORA_CFG_BIT_CLASS_C);
@@ -585,7 +592,7 @@ static void Lora_Cfg_UpdateClass(uint8_t is_class_c)
 
 static void Lora_Cfg_UpdateGPSFixInterval(uint8_t interval)
 {
-    uint16_t *flags_ptr = &Sns_Cfg_struct.Config_common.Lora_Config_Flags;
+    uint16_t *flags_ptr = &Sns_Cfg_struct.Config_lora.Lora_Config_Flags;
     LORA_CFG_SET_GPSFIX(*flags_ptr, interval);
     SaveConfig = 1;
 }
@@ -731,6 +738,7 @@ void Lora_UpdateGPSTrack(int32_t cur_lat, int32_t cur_lon, uint8_t flag_navigati
 //===========================================================================================================================
 static void Lora_Switch_Region_On_The_Fly(SNS_CFG *Cfg_struct, uint8_t do_full_setup);
 static void Lora_InitDeveui(void);
+static void Lora_InitAppkey(void);
 static void Lora_Control_States_Update(str_lora_data_get_t *rx_data, uint32_t port_tx_read);
 static void Lora_CompleteDataSet(str_lora_data_set_t *data_set);
 static void Lora_CompleteDataSet_1(void);
@@ -1204,20 +1212,25 @@ uint8_t test_state_alarm_flag_lora(SNS_CFG *Cfg_struct)
 //===========================================================================================================================
 void Lora_Cfg_ApplyDefaults(SNS_CFG *Cfg_struct)
 {
-    uint8_t is_class_c = TESTBIT(Cfg_struct->Config_common.Lora_Config_Flags, LORA_CFG_BIT_CLASS_C);
-    uint8_t is_ru = TESTBIT(Cfg_struct->Config_common.Lora_Config_Flags, LORA_CFG_BIT_REGION_RU);
+    uint8_t is_class_c = TESTBIT(Cfg_struct->Config_lora.Lora_Config_Flags, LORA_CFG_BIT_CLASS_C);
+    uint8_t is_ru = TESTBIT(Cfg_struct->Config_lora.Lora_Config_Flags, LORA_CFG_BIT_REGION_RU);
     uint8_t dr = DEFAULT_LORA_DR;
-    uint8_t gps_fix = LORA_CFG_GET_GPSFIX(Cfg_struct->Config_common.Lora_Config_Flags);
+    uint8_t gps_fix = LORA_CFG_GET_GPSFIX(Cfg_struct->Config_lora.Lora_Config_Flags);
 
-    Cfg_struct->Config_common.Lora_Config_Flags = Lora_Cfg_BuildFlags(0, is_class_c, is_ru, dr, gps_fix);
+    Cfg_struct->Config_lora.Lora_Config_Flags = Lora_Cfg_BuildFlags(0, is_class_c, is_ru, dr, gps_fix);
 
-    Cfg_struct->Config_common.Lora_freq_rx2 = RX2_DEFAULT_LORA_FR;
-    Cfg_struct->Config_common.Lora_dr_rx2 = RX2_DEFAULT_LORA_DR;
+    Cfg_struct->Config_lora.Lora_freq_rx2 = RX2_DEFAULT_LORA_FR;
+    Cfg_struct->Config_lora.Lora_dr_rx2 = RX2_DEFAULT_LORA_DR;
 
-    lora.rx2_set_param_dr = Cfg_struct->Config_common.Lora_dr_rx2;
-    lora.rx2_set_param_freq = Cfg_struct->Config_common.Lora_freq_rx2;
+    /* AppKey по умолчанию: рабочая копия модуля -> хранилище COM (SNS_CFG).
+       Вызывается из DefaultConfig (первый пуск/сброс к заводским), поэтому
+       команда 0x002E читает тот же ключ, что уходил в модуль раньше. */
+    memcpy(Cfg_struct->Config_lora.appkey_com, lora.appkey, sizeof(lora.appkey));
 
-    CLRBIT(Cfg_struct->Config_common.Lora_Config_Flags, LORA_CFG_BIT_SAVED);
+    lora.rx2_set_param_dr = Cfg_struct->Config_lora.Lora_dr_rx2;
+    lora.rx2_set_param_freq = Cfg_struct->Config_lora.Lora_freq_rx2;
+
+    CLRBIT(Cfg_struct->Config_lora.Lora_Config_Flags, LORA_CFG_BIT_SAVED);
 }
 
 //===========================================================================================================================
@@ -1232,13 +1245,13 @@ static void Lora_RadioCfg_InitDefaults(SNS_CFG *Cfg_struct)
 
     lora.rx2_delay_ms = RX2_SETUP_DELAY_MS;
 
-    lora.rx2_set_param_dr = Cfg_struct->Config_common.Lora_dr_rx2;
+    lora.rx2_set_param_dr = Cfg_struct->Config_lora.Lora_dr_rx2;
 
-    if (Cfg_struct->Config_common.Lora_freq_rx2 == 0) {
-        Cfg_struct->Config_common.Lora_freq_rx2 = RX2_DEFAULT_LORA_FR;
+    if (Cfg_struct->Config_lora.Lora_freq_rx2 == 0) {
+        Cfg_struct->Config_lora.Lora_freq_rx2 = RX2_DEFAULT_LORA_FR;
     }
 
-    lora.rx2_set_param_freq = Cfg_struct->Config_common.Lora_freq_rx2;
+    lora.rx2_set_param_freq = Cfg_struct->Config_lora.Lora_freq_rx2;
 }
 
 //===========================================================================================================================
@@ -1260,14 +1273,15 @@ uint8_t Lora_Init(SNS_CFG *Cfg_struct)
 
         lora.req_change_class = LORA_REQ_CLASS_NONE;
 
-        Lora_Cfg_InitFromFlags(Cfg_struct->Config_common.Lora_Config_Flags);
+        Lora_Cfg_InitFromFlags(Cfg_struct->Config_lora.Lora_Config_Flags);
         Lora_InitDeveui();
+        Lora_InitAppkey();
         Lora_RadioCfg_InitDefaults(Cfg_struct);
 
-        if (!TESTBIT(Cfg_struct->Config_common.Lora_Config_Flags, LORA_CFG_BIT_SAVED)) {
-            Lora_TransmitReceive(CMD_SET_DEVEUI, deveui);
-            Lora_TransmitReceive(CMD_SET_APPEUI, appeui);
-            Lora_TransmitReceive(CMD_SET_APPKEY, appkey);
+        if (!TESTBIT(Cfg_struct->Config_lora.Lora_Config_Flags, LORA_CFG_BIT_SAVED)) {
+            Lora_TransmitReceive(CMD_SET_DEVEUI, lora.deveui);
+            Lora_TransmitReceive(CMD_SET_APPEUI, lora.appeui);
+            Lora_TransmitReceive(CMD_SET_APPKEY, lora.appkey);
 
             Lora_TransmitReceive(CMD_GET_DR, (uint8_t*)&lora.empty_buffer);
 
@@ -1289,7 +1303,7 @@ uint8_t Lora_Init(SNS_CFG *Cfg_struct)
 
             uint8_t default_class = DEFAULT_LORA_CLASS;
 
-            if (TESTBIT(Cfg_struct->Config_common.Lora_Config_Flags, LORA_CFG_BIT_CLASS_C)) {
+            if (TESTBIT(Cfg_struct->Config_lora.Lora_Config_Flags, LORA_CFG_BIT_CLASS_C)) {
                 default_class = LORA_CLASS_C;
             }
 
@@ -1316,12 +1330,12 @@ uint8_t Lora_Init(SNS_CFG *Cfg_struct)
 #endif
         }
 
-        if ((Cfg_struct->Config_common.PeriodTimeLora & 0xFF) == 0) {
-            Cfg_struct->Config_common.PeriodTimeLora |= TIME_RTC_LORA_DATA_SET;
+        if ((Cfg_struct->Config_lora.PeriodTimeLora & 0xFF) == 0) {
+            Cfg_struct->Config_lora.PeriodTimeLora |= TIME_RTC_LORA_DATA_SET;
         }
 
-        if (((Cfg_struct->Config_common.PeriodTimeLora >> 8) & 0xFF) == 0) {
-            Cfg_struct->Config_common.PeriodTimeLora |= (TIME_RTC_LORA_DATA_SET << 8) / 3;
+        if (((Cfg_struct->Config_lora.PeriodTimeLora >> 8) & 0xFF) == 0) {
+            Cfg_struct->Config_lora.PeriodTimeLora |= (TIME_RTC_LORA_DATA_SET << 8) / 3;
         }
     }
 
@@ -1358,7 +1372,7 @@ static void Lora_Switch_Region_On_The_Fly(SNS_CFG *Cfg_struct, uint8_t do_full_s
         }
     }
 
-    if (TESTBIT(Cfg_struct->Config_common.Lora_Config_Flags, LORA_CFG_BIT_REGION_RU)) {
+    if (TESTBIT(Cfg_struct->Config_lora.Lora_Config_Flags, LORA_CFG_BIT_REGION_RU)) {
         lora_current_region = LORA_REGION_RU864;
     }
     else {
@@ -1389,16 +1403,47 @@ static void Lora_InitDeveui(void)
 
     serial = lora_in.serial;   /* (SerialHi<<16)|SerialLo - из моста lora_in */
 
-    deveui[0] = 0x9c;
-    deveui[1] = 0x65;
-    deveui[2] = 0xf9;
-    deveui[3] = 0xff;
-    deveui[4] = serial >> 24;
-    deveui[5] = serial >> 16;
-    deveui[6] = serial >> 8;
-    deveui[7] = serial;
+    lora.deveui[0] = 0x9c;
+    lora.deveui[1] = 0x65;
+    lora.deveui[2] = 0xf9;
+    lora.deveui[3] = 0xff;
+    lora.deveui[4] = serial >> 24;
+    lora.deveui[5] = serial >> 16;
+    lora.deveui[6] = serial >> 8;
+    lora.deveui[7] = serial;
 
-    memcpy(&deveui_com[0], &deveui[0], 8);
+    /* Копия для COM (регистр 0x0036) - в конфиге. */
+    memcpy(Sns_Cfg_struct.Config_lora.deveui_com, lora.deveui, sizeof(lora.deveui));
+}
+
+//===========================================================================================================================
+/* AppKey: lora.appkey - рабочая копия модуля, appkey_com - хранилище COM
+   (Sns_Cfg_struct.Config_lora, регистр 0x002E). Пустое хранилище (старый
+   конфиг/первый пуск) заполняем заводским ключом из lora.appkey, иначе
+   забираем сохранённый: команды COM меняют именно рабочий ключ модуля.
+   КОНТЕКСТ: Lora_Init(), поток LoRa Task.                                    */
+static void Lora_InitAppkey(void)
+{
+    uint8_t empty = 1u;
+    uint8_t i;
+
+    for (i = 0u; i < (uint8_t)sizeof(lora.appkey); i++)
+    {
+        if (Sns_Cfg_struct.Config_lora.appkey_com[i] != 0u)
+        {
+            empty = 0u;
+            break;
+        }
+    }
+
+    if (empty != 0u)
+    {
+        memcpy(Sns_Cfg_struct.Config_lora.appkey_com, lora.appkey, sizeof(lora.appkey));
+    }
+    else
+    {
+        memcpy(lora.appkey, Sns_Cfg_struct.Config_lora.appkey_com, sizeof(lora.appkey));
+    }
 }
 
 //===========================================================================================================================
@@ -1480,14 +1525,14 @@ static void Lora_Control_States_Update(str_lora_data_get_t *rx_data, uint32_t po
 
     // PeriodNormal
     if ((rx_data->FieldMask & FIELD_MASK_DL_PERIOD_NORM) && (rx_data->NewPeriodNorm != 0)) {
-        Sns_Cfg_struct.Config_common.PeriodTimeLora &= 0xFF00;
-        Sns_Cfg_struct.Config_common.PeriodTimeLora |= rx_data->NewPeriodNorm;
+        Sns_Cfg_struct.Config_lora.PeriodTimeLora &= 0xFF00;
+        Sns_Cfg_struct.Config_lora.PeriodTimeLora |= rx_data->NewPeriodNorm;
     }
 
     // PeriodActive
     if ((rx_data->FieldMask & FIELD_MASK_DL_PERIOD_ACT) && (rx_data->NewPeriodAct != 0)) {
-        Sns_Cfg_struct.Config_common.PeriodTimeLora &= 0x00FF;
-        Sns_Cfg_struct.Config_common.PeriodTimeLora |= ((uint16_t)rx_data->NewPeriodAct << 8);
+        Sns_Cfg_struct.Config_lora.PeriodTimeLora &= 0x00FF;
+        Sns_Cfg_struct.Config_lora.PeriodTimeLora |= ((uint16_t)rx_data->NewPeriodAct << 8);
     }
 
     // GPSFixInterval
@@ -1568,7 +1613,7 @@ static void Lora_Control_States_Update(str_lora_data_get_t *rx_data, uint32_t po
     if (TESTBIT(lora.ControlLora, ST_LORA_BIT_ACTIV_MOD)) {
         set_state_alarm_flag_lora();
 
-        uint16_t time_data_set = ((Sns_Cfg_struct.Config_common.PeriodTimeLora >> 8) & 0xFF) * 10;
+        uint16_t time_data_set = ((Sns_Cfg_struct.Config_lora.PeriodTimeLora >> 8) & 0xFF) * 10;
         START_TIMER_RTC(TIMER_RTC_LORA_DATA_SET, time_data_set);
     }
     else {
@@ -2379,7 +2424,7 @@ void Lora_DataSet(SNS_CFG *Cfg_struct)
 
             Lora_TransmitReceive(CMD_MAC_SAVE, (uint8_t*)&lora.empty_buffer);
 
-            SETBIT(Sns_Cfg_struct.Config_common.Lora_Config_Flags, LORA_CFG_BIT_SAVED);
+            SETBIT(Sns_Cfg_struct.Config_lora.Lora_Config_Flags, LORA_CFG_BIT_SAVED);
             SaveConfig = 1;
         }
 
@@ -2965,7 +3010,7 @@ static void Lora_ParseMacCommand(const char *cmd_str)
             lora.set_param_dr = (dr_tx >> 4) & 0x0F;
             lora.tx_power = dr_tx & 0x0F;
 
-            LORA_CFG_SET_DR(Sns_Cfg_struct.Config_common.Lora_Config_Flags, lora.set_param_dr);
+            LORA_CFG_SET_DR(Sns_Cfg_struct.Config_lora.Lora_Config_Flags, lora.set_param_dr);
 
             parsed_any = 1;
             i += 5;
@@ -2994,8 +3039,8 @@ static void Lora_ParseMacCommand(const char *cmd_str)
             lora.rx2_set_param_dr   = rx2_data_rate;
             lora.rx2_set_param_freq = freq_hz;
 
-            Sns_Cfg_struct.Config_common.Lora_dr_rx2   = rx2_data_rate;
-            Sns_Cfg_struct.Config_common.Lora_freq_rx2 = freq_hz;
+            Sns_Cfg_struct.Config_lora.Lora_dr_rx2   = rx2_data_rate;
+            Sns_Cfg_struct.Config_lora.Lora_freq_rx2 = freq_hz;
 
             lora.rx2_delay_ms = 0;
             LORA_SET_FLAG(LORA_FLAG_RX2_SETUP_PENDING);
