@@ -292,12 +292,9 @@ typedef enum
   (((dev) == CONNECT_DEV_PPE) || ((dev) == CONNECT_DEV_BRACELET))
 
 //--------------------------------------------------------------------------------------------------------------
-// Функция перевода вывода дискретности по настройкам (авторская, из Avis
-// Menu_vector_Functionality.c; сигнатура адаптирована: вместо SNS_CFG_Type* -
-// слово Setting канала, вместо num1 - селектор MEASURE_SEL_*). Возврат:
-// 1/10/100/1000; 0 = степень вне диапазона (невалидные биты дискретности).
-// ОПРЕДЕЛЕНИЕ - shared_types.c (замечание автора: функции в .h не держим -
-// в заголовке остаётся только прототип).
+// Функция перевода вывода дискретности по настройкам.
+// Возврат: 1/10/100/1000; 0 = степень вне диапазона (невалидные биты дискретности).
+// ОПРЕДЕЛЕНИЕ - shared_types.c
 extern uint16_t calculating_the_discreteness(uint16_t device_setting, uint16_t sel);
 
 //--------------------------------------------------------------------------------------------------------------
@@ -394,6 +391,20 @@ typedef struct//
 	uint16_t				Lora_dr_rx2;						// DR RX2
 }SNS_Lora_Type;
 
+/*--------------------------------------------------------------------------------------------------------------
+   BLE-устройства комплекта: массив Sns_Cfg_struct.Config_ble[] (MAC + тип).
+   Число элементов - SNS_BLE_COUNT. В com_map массив НЕ расписывается
+   поэлементно: COM-адреса 0x0100.. вычисляются линейно по sizeof(SNS_Ble_Type)
+   (Command_vector.c, ble_reg_access) - структура может расти без правки карты.
+   Размер структуры кратен 1: mac_addr[6] + type = 7 байт.                      */
+#define SNS_BLE_COUNT	(24u)
+
+typedef struct//
+{
+	uint8_t				mac_addr[6];	// MAC BLE-устройства
+	uint8_t				type;			// тип устройства (см. CONNECT_DEV_*)
+}SNS_Ble_Type;
+
 typedef struct//
 {
 	uint16_t			Build_type;
@@ -418,12 +429,7 @@ typedef struct//
 
   uint16_t				current_build_type;
 
-  /* --- НЕПОДВИЖНОСТЬ (обездвиженность) и ОЖИДАЕМЫЕ УСТРОЙСТВА КОМПЛЕКТА ---
-     Поля взяты ИЗ Reserve[10] (было 10, осталось 4).
-     ВНИМАНИЕ: параметры LoRa (PeriodTimeLora/Lora_Config_Flags/Lora_*_rx2)
-     вынесены в Config_lora, поэтому раскладка SNS_CFG изменилась - старый
-     конфиг во flash не пройдёт CRC16 и будет заменён DefaultConfig.
-     Настраиваются конфигуратором/меню (экран настроек - TODO автора).      */
+  /* --- НЕПОДВИЖНОСТЬ (обездвиженность) и ОЖИДАЕМЫЕ УСТРОЙСТВА КОМПЛЕКТА --- */
   uint16_t              Immobility_Enable;      // 1 = функция «Обездвиженность» включена (Alert_vector)
   uint16_t              Immobility_Window_s;    // сек без движения -> статус «неподвижность» + индикация
   uint16_t              Immobility_PreAlarm_s;  // сек на реакцию сотрудника; истекло -> инцидент на сервер
@@ -434,19 +440,18 @@ typedef struct//
 }SNS_CFG_Type_common; //Общая струкрутра для сенсоров
 
 /*--------------------------------------------------------------------------------------------------------------
-   Калибровка BME280 (перенесено в SNS_CFG: поправки сохраняются в конфиге).
+   Калибровка BME280 (SNS_CFG: поправки сохраняются в конфиге).
    temperature/pressure - эталонные значения, введённые при калибровке:
      температура - °C (как comp_data.temperature драйвера Bosch);
      давление    - гПа (как sensors_status.Pressure = comp_data.pressure/1000).
    *_calib_offset - вычисленные поправки, прибавляются к измерению.
-   flag_temp/flag_pressure - 1 = запрос калибровки (Calib_bme280_Temp/Pressure
-   сбрасывают флаг и считают offset; SaveConfig взводится в Measure Task).
+   flag_temp/flag_pressure - 1 = запрос калибровки .
    КОНТЕКСТ: пишет Measure Task (bme280_measure), читает COM (Command_vector). */
 typedef struct//
 {
  float		temperature;				// эталон температуры, °C
- float		pressure;					// эталон давления, гПа
  float		temperature_calib_offset;	// поправка температуры, °C
+ float		pressure;					// эталон давления, гПа
  float		pressure_calib_offset;		// поправка давления, гПа
  uint16_t 	flag_temp;					// 1 = запрос калибровки температуры
  uint16_t 	flag_pressure;				// 1 = запрос калибровки давления
@@ -456,6 +461,7 @@ typedef struct
 {
 	SNS_CFG_Type_common   	Config_common;
 	SNS_Lora_Type			Config_lora;
+	SNS_Ble_Type			Config_ble[SNS_BLE_COUNT];
 	TEMPSENSOR_CALIB		Config_tempcal;
 	SNS_Archive_Type 		Config_archive;
 	SNS_Working_Type		Working_data;
@@ -549,8 +555,7 @@ typedef struct
   volatile uint8_t  fall_detected;
   volatile uint32_t cnt_fall_events;
 
-  /* --- ИЗМЕРЕННЫЕ ДАННЫЕ (решение автора: всё СЧИТАННОЕ живёт здесь,
-     в SNS_CFG остаётся только то, что сохраняется в конфигурацию).        */
+  /* --- ИЗМЕРЕННЫЕ ДАННЫЕ  */
   volatile uint16_t battery_charge_percent; /* MAX17048: заряд, %            */
   volatile uint16_t battery_charge_volt;    /* MAX17048: напряжение, мВ      */
   volatile uint8_t  Sensors_ok;             /* биты SENSORS_OK_*             */

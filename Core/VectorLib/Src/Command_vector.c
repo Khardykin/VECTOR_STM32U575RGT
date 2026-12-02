@@ -14,7 +14,7 @@
 
 /* ==========================================================================
  * Backing objects (declared by the project headers):
- *   Sns_Cfg_struct (Config_common/Config_lora/Config_tempcal/
+ *   Sns_Cfg_struct (Config_common/Config_lora/Config_ble/Config_tempcal/
  *   Config_archive/Working_data), Connected_device, sys_state, sensors_status
  * ========================================================================== */
 
@@ -460,6 +460,63 @@ static uint8_t reg_set(const reg_map_t *m, uint16_t addr, uint16_t val)
   }
 }
 /* ==========================================================================
+ * BLE-конфигурация: массив Sns_Cfg_struct.Config_ble[SNS_BLE_COUNT].
+ *
+ * Поэлементно в com_map НЕ расписан: массив может меняться по размеру/полям.
+ * Диапазон COM-адресов: CV_BLE_BASE .. CV_BLE_BASE + CV_BLE_REGS - 1.
+ * Адрес -> линейное байтовое смещение off = (addr - CV_BLE_BASE) * 2;
+ *   номер элемента = off / sizeof(SNS_Ble_Type),
+ *   байт в элементе = off % sizeof(SNS_Ble_Type).
+ * Пара байт регистра - big-endian (как T_STR). Последний неполный регистр
+ * (если sizeof(SNS_Ble_Type) нечётный) читает/пишет только валидный байт.
+ *
+ * Возврат: 1 = адрес принадлежит массиву (значение прочитано/записано),
+ *          0 = адрес вне массива.
+ * КОНТЕКСТ: Receiver Task (0x03/0x04/0x06/0x10), под Sys_Cfg_Lock для записи.
+ * ========================================================================== */
+#define CV_BLE_BASE   0x0100u
+#define CV_BLE_BYTES  ((uint32_t)sizeof(SNS_Ble_Type) * (uint32_t)SNS_BLE_COUNT)
+#define CV_BLE_REGS   ((uint16_t)((CV_BLE_BYTES + 1u) / 2u))
+
+static uint8_t ble_reg_access(uint16_t addr, uint16_t *val, uint8_t is_write)
+{
+  volatile uint8_t *p = (volatile uint8_t *)Sns_Cfg_struct.Config_ble;
+  uint32_t off;
+  uint8_t  hi;
+  uint8_t  lo;
+
+  if ((addr < CV_BLE_BASE) ||
+      (addr >= (uint16_t)(CV_BLE_BASE + CV_BLE_REGS)))
+  {
+    return 0u;
+  }
+
+  off = (uint32_t)(addr - CV_BLE_BASE) * 2u;
+  if (off >= CV_BLE_BYTES) { return 0u; }
+
+  if (is_write == 0u)
+  {
+    hi = 0u;
+    lo = 0u;
+
+    cp_from(p + off, &hi, 1u);
+    if ((off + 1u) < CV_BLE_BYTES) { cp_from(p + off + 1u, &lo, 1u); }
+
+    *val = (uint16_t)(((uint16_t)hi << 8) | lo);
+  }
+  else
+  {
+    hi = (uint8_t)(*val >> 8);
+    lo = (uint8_t)*val;
+
+    cp_to(p + off, &hi, 1u);
+    if ((off + 1u) < CV_BLE_BYTES) { cp_to(p + off + 1u, &lo, 1u); }
+  }
+
+  return 1u;
+}
+
+/* ==========================================================================
  * Register access. No switch by address anywhere.
  * ========================================================================== */
 
@@ -467,19 +524,23 @@ static uint8_t hold_read(uint16_t addr, uint16_t *val)
 {
   const reg_map_t *m = map_find(com_map, addr);
 
-  if (m == 0) { return 0u; }
-  return reg_get(m, addr, val);
+  if (m != 0) { return reg_get(m, addr, val); }
+  return ble_reg_access(addr, val, 0u);
 }
 
 static uint8_t hold_write(uint16_t addr, uint16_t val)
 {
   const reg_map_t *m = map_find(com_map, addr);
 
-  if (m == 0) { return 0u; }
-  /* 0x0058 block_sound только ЗАПИСЫВАЕТСЯ в sys_state.block_sound.
-     Применяет блокировку Command_vector_ExecutePendingActions (Measure Task):
-     запись регистра идёт из Receiver Task, а действие - в исполнении.      */
-  return reg_set(m, addr, val);
+  if (m != 0)
+  {
+    /* 0x005B block_sound только ЗАПИСЫВАЕТСЯ в sys_state.block_sound.
+       Применяет блокировку Command_vector_ExecutePendingActions (Measure Task):
+       запись регистра идёт из Receiver Task, а действие - в исполнении.    */
+    return reg_set(m, addr, val);
+  }
+
+  return ble_reg_access(addr, &val, 1u);
 }
 
 static uint8_t input_read(uint16_t addr, uint16_t *val)

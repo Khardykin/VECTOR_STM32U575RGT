@@ -1016,7 +1016,7 @@ static uint8_t utf8_put(char *dst, uint16_t left, uint16_t cp)
 /* ============================================================================
  *                          НЕПОДВИЖНОСТЬ (ТЗ автора)
  * ============================================================================ */
-
+#if CONFIG_LIS3DH
 /* Настройки из конфига (с подстановкой дефолтов, если поле нулевое - так
    старый конфиг во flash, где на месте новых полей лежали нули Reserve,
    получает рабочие значения).                                              */
@@ -1035,7 +1035,7 @@ static uint16_t immob_cfg(uint16_t field, uint16_t def)
    -Wunused-function). Как только появится второй источник движения (например,
    кнопка «я жив» или кадр от браслета) - guards снять, логика статуса от
    источника не зависит.                                                    */
-#if CONFIG_LIS3DH
+
 static void immob_on_motion(void)
 {
   s_im.last_motion_ms = VTICK_MS();
@@ -1059,7 +1059,7 @@ static void immob_on_motion(void)
     do{Sys_Cfg_Lock();CLEAR_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_IMMOBILITY);Sys_Cfg_Unlock();}while(0);
   }
 }
-#endif /* CONFIG_LIS3DH - источник события движения (акселерометр) */
+
 
 /* Инцидент на сервер: Motion.MOTION_BIT_INACTIVE + EventLog «Отсутствие
    активности» (0x10, Value 0x8000 - LoRa v4 п.4.8). Отправляем ОДИН раз на
@@ -1085,7 +1085,6 @@ static void immob_report_incident(void)
 }
 
 /* Секундная логика неподвижности.                                           */
-#if CONFIG_LIS3DH
 static void immob_tick_1s(void)
 {
   const SNS_CFG_Type_common *cfg = &Sns_Cfg_struct.Config_common;

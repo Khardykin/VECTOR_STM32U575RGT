@@ -1671,7 +1671,7 @@ static uint8_t LCD_ConnectRows(uint8_t dev)
 	  конфигуратора в Ble_vector.c не разбирается) - отдаём нули. Когда появится
 	  транспорт (Ble_telemetry / MAC-таблица), заполнять здесь: экранный формат
 	  от источника не зависит. КОНТЕКСТ: поток LVGL Task. */
-static void LCD_ConnectMac(uint8_t dev, uint8_t idx, uint8_t mac[6])
+static void LCD_ConnectMac(uint8_t dev, uint8_t idx, uint8_t *mac)
 {
 	(void)dev;
 	(void)idx;
