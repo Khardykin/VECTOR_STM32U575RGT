@@ -15,7 +15,7 @@
 /* ==========================================================================
  * Backing objects (declared by the project headers):
  *   Sns_Cfg_struct (Config_common/Config_lora/Config_ble/Config_tempcal/
- *   Config_archive/Working_data), Connected_device, sys_state, sensors_status
+ *   Config_archive/Working_data), Ble_telemetry.Connected_device, sys_state, sensors_status
  * ========================================================================== */
 
 cmd_state_t cmd_state;
@@ -47,6 +47,8 @@ cmd_state_t cmd_state;
 #define ST(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(sensors_status_t,f),    (t), 0u, OBJ_SENSORS }
 #define DV(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(SNS_Dev_Type,f),        (t), 0u, OBJ_DEVICE }
 #define SN(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(sound_test_t,f),        (t), 0u, OBJ_SNDTEST }
+#define BT(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(BLE_TELEMETRY,f),       (t), 0u, OBJ_TELEMETRY }
+#define BT_N(f,a,t,n) { (uint16_t)(a), (uint16_t)offsetof(BLE_TELEMETRY,f),    (t), (n), OBJ_TELEMETRY }
 
 /* Arrays: element count is the only extra datum. */
 #define TC_N(f,a,t,n) { (uint16_t)(a), (uint16_t)offsetof(TEMPSENSOR_CALIB,f), (t), (n), OBJ_TEMPCAL }
@@ -168,12 +170,39 @@ static const reg_map_t in_map[] =
   ST(cnt_fall_events,           0x0021, T_U32),
   ST(cnt_read_ms,               0x0023, T_U32),
   ST(last_read_ms,              0x0025, T_U32),
-  DV(dev_id,                    0x0027, T_U16),
-  DV(State,                     0x0028, T_U32),
-  DV(StateErr,                  0x002A, T_U32),
-  DV(battery_charge_percent,    0x002C, T_U16),
-  DV(HardwareVersion,           0x002D, T_U16),
-  DV(FirmwareVersion,           0x002E, T_U16),
+  /* --- Подключённое под-устройство (SNS_Dev_Type) и BLE-телеметрия -----------
+     ОТДЕЛЬНЫЙ блок input-регистров 0x0100..: строгое разделение таблиц Modbus
+     (в holding по 0x0100 лежит Config_ble - другая таблица). Connected_device
+     физически вложен в BLE_TELEMETRY (shared_types.h), но в карте остаётся
+     своим блоком OBJ_DEVICE: это свод AVIS, а не окружение.
+     BLE_TELEMETRY: own_mac - MAC СВОЕГО модуля (AT+BLEADDR?), остальное
+     заполняет Ble_vector.c (Ble_Control_States_Update). beacons[]/ppe[] -
+     байтовые массивы записей (ble_beacon_t 4 Б, ble_ppe_item_t 6 Б), пара
+     байт регистра - big-endian, как у T_STR.                                 */
+  DV(dev_id,                    0x0100, T_U16),
+  DV(State,                     0x0101, T_U32),       /* 0x0101-0x0102 */
+  DV(StateErr,                  0x0103, T_U32),       /* 0x0103-0x0104 */
+  DV(battery_charge_percent,    0x0105, T_U16),
+  DV(HardwareVersion,           0x0106, T_U16),
+  DV(FirmwareVersion,           0x0107, T_U16),
+
+  BT_N(own_mac,                 0x0108, T_STR, 6u),   /* 0x0108-0x010A */
+  BT(own_mac_valid,             0x010B, T_U8),
+  BT(beacon_count,              0x010C, T_U8),
+  BT(beacon_ms,                 0x010D, T_U32),       /* 0x010D-0x010E */
+  BT(ppe_count,                 0x010F, T_U8),
+  BT(ppe_ms,                    0x0110, T_U32),       /* 0x0110-0x0111 */
+  BT(gas_online,                0x0112, T_U8),
+  BT(gas_ms,                    0x0113, T_U32),       /* 0x0113-0x0114 */
+  BT(gas_serial,                0x0115, T_U16),
+  BT(bracelet_online,           0x0116, T_U8),
+  BT(bracelet_ms,               0x0117, T_U32),       /* 0x0117-0x0118 */
+  BT(bracelet_serial,           0x0119, T_U16),
+  BT(bracelet_battery,          0x011A, T_U8),
+  BT_N(beacons,                 0x011B, T_STR,
+       (uint8_t)(BLE_BEACONS_MAX * sizeof(ble_beacon_t))), /* 0x011B-0x013A */
+  BT_N(ppe,                     0x013B, T_STR,
+       (uint8_t)(BLE_PPE_MAX * sizeof(ble_ppe_item_t))),   /* 0x013B-0x0152 */
 
   { 0u, 0u, 0u, 0u, 0u }
 };
@@ -277,11 +306,12 @@ static volatile void *obj_ptr(uint8_t obj)
     case OBJ_CFG:     return (volatile void *)&Sns_Cfg_struct;
     case OBJ_TEMPCAL: return (volatile void *)&Sns_Cfg_struct.Config_tempcal;
     case OBJ_LORA:    return (volatile void *)&Sns_Cfg_struct.Config_lora;
-    case OBJ_DEVICE:  return (volatile void *)&Connected_device;
+    case OBJ_DEVICE:  return (volatile void *)&Ble_telemetry.Connected_device;
     case OBJ_SENSORS: return (volatile void *)&sensors_status;
     case OBJ_CMD:     return (volatile void *)&cmd_state;
     case OBJ_SYS:     return (volatile void *)&sys_state;
     case OBJ_SNDTEST: return (volatile void *)&sound_test;
+    case OBJ_TELEMETRY: return (volatile void *)&Ble_telemetry;
     default:          return 0;
   }
 }
@@ -460,27 +490,28 @@ static uint8_t reg_set(const reg_map_t *m, uint16_t addr, uint16_t val)
   }
 }
 /* ==========================================================================
- * BLE-конфигурация: массив Sns_Cfg_struct.Config_ble[SNS_BLE_COUNT].
+ * BLE-конфигурация: ОДНА структура Sns_Cfg_struct.Config_ble (SNS_Ble_Type):
+ * глобальные параметры модуля (poll_period_s/adv_power/slot_count) + таблица
+ * слотов slot[SNS_BLE_COUNT] (MAC + тип).
  *
- * Поэлементно в com_map НЕ расписан: массив может меняться по размеру/полям.
- * Диапазон COM-адресов: CV_BLE_BASE .. CV_BLE_BASE + CV_BLE_REGS - 1.
- * Адрес -> линейное байтовое смещение off = (addr - CV_BLE_BASE) * 2;
- *   номер элемента = off / sizeof(SNS_Ble_Type),
- *   байт в элементе = off % sizeof(SNS_Ble_Type).
+ * Поэлементно в com_map НЕ расписана: структура может меняться без правки
+ * карты. Диапазон COM-адресов: CV_BLE_BASE .. CV_BLE_BASE + CV_BLE_REGS - 1.
+ * Адрес -> линейное байтовое смещение off = (addr - CV_BLE_BASE) * 2; доступ -
+ * сырое байтовое окно на sizeof(Config_ble), раскладка полей не важна.
  * Пара байт регистра - big-endian (как T_STR). Последний неполный регистр
  * (если sizeof(SNS_Ble_Type) нечётный) читает/пишет только валидный байт.
  *
- * Возврат: 1 = адрес принадлежит массиву (значение прочитано/записано),
- *          0 = адрес вне массива.
+ * Возврат: 1 = адрес принадлежит структуре (значение прочитано/записано),
+ *          0 = адрес вне структуры.
  * КОНТЕКСТ: Receiver Task (0x03/0x04/0x06/0x10), под Sys_Cfg_Lock для записи.
  * ========================================================================== */
 #define CV_BLE_BASE   0x0100u
-#define CV_BLE_BYTES  ((uint32_t)sizeof(SNS_Ble_Type) * (uint32_t)SNS_BLE_COUNT)
+#define CV_BLE_BYTES  ((uint32_t)sizeof(Sns_Cfg_struct.Config_ble))
 #define CV_BLE_REGS   ((uint16_t)((CV_BLE_BYTES + 1u) / 2u))
 
 static uint8_t ble_reg_access(uint16_t addr, uint16_t *val, uint8_t is_write)
 {
-  volatile uint8_t *p = (volatile uint8_t *)Sns_Cfg_struct.Config_ble;
+  volatile uint8_t *p = (volatile uint8_t *)&Sns_Cfg_struct.Config_ble;
   uint32_t off;
   uint8_t  hi;
   uint8_t  lo;
@@ -547,8 +578,10 @@ static uint8_t input_read(uint16_t addr, uint16_t *val)
 {
   const reg_map_t *m = map_find(in_map, addr);
 
-  if (m != 0) { return reg_get(m, addr, val); }
-  return hold_read(addr, val);
+  /* 0x04 читает ТОЛЬКО in_map: holding-регистры (0x03/0x06/0x10) - другой
+     командой. Fallback на hold_read убран, таблицы строго разделены. */
+  if (m == 0) { return 0u; }
+  return reg_get(m, addr, val);
 }
 
 /* ==========================================================================

@@ -1,18 +1,28 @@
 /Debug/
+/Release/
+/build/
 /Drivers/*
 !/Drivers/ui_Vector/
 !/Drivers/lv_conf.h
 /Middlewares/
 *.o
+*.d
 *.su
+*.elf
+*.bin
+*.hex
+*.map
 
 .settings/language.settings.xml
 .project
 
-# патчи и временные артефакты (в репозиторий не несём)
+# патчи, ИИ-конфиги и временные артефакты (в репозиторий не несём)
 *.patch
 *.diff
 .vscode/
-.py
+__pycache__/
+*.pyc
 .codeassistantignore
-/.codeassistant/
+.codeassistant/
+.gigacode_vsc/
+.gigacodeignore

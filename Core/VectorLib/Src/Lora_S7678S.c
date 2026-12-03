@@ -1,5 +1,5 @@
 /* Инклуды проекта - В ОДНОМ МЕСТЕ (агрегатор main_vector.h): main.h, tx_api.h
-   (TX_DISABLE: снимки Connected_device/Ble_telemetry в мосту, п.65), stdio
+   (TX_DISABLE: снимки Ble_telemetry.Connected_device/Ble_telemetry в мосту, п.65), stdio
    (AT-команды), string (memcpy), math (cosf/lround: GPS-дельты в метры),
    Lora_S7678S.h (при CONFIG_LORA).                                          */
 #include "main_vector.h"
@@ -297,7 +297,7 @@ static lora_internal_state_t lora =
 //===========================================================================================================================
 // ВХОДНЫЕ ДАННЫЕ МОДУЛЯ (решение автора, PLAN п.63): ЕДИНСТВЕННЫЙ мост во
 // внешний мир - Lora_UpdateInputData() копирует всё нужное из Sns_Cfg_struct
-// (время/периоды/флаги/серийник), sensors_status (батарея) и Connected_device
+// (время/периоды/флаги/серийник), sensors_status (батарея) и Ble_telemetry.Connected_device
 // + Ble_telemetry (каналы AVIS, маяки, СИЗ) в lora_in/буферы модуля;
 // остальной код модуля внешние
 // структуры НЕ читает. Исключение - КОНФИГУРАЦИОННАЯ домена (Lora_Init/
@@ -331,7 +331,7 @@ typedef struct {
     uint8_t  hw_ver;            /* Config_common.HardwareVersion                    */
     uint8_t  gas_present;       /* 1 = AVIS подключён и данные свежие (TTL)         */
     uint8_t  gas_chan_count;    /* активных каналов AVIS («как BLE прислал», ≤8)    */
-    uint8_t  gas_dev_charge;    /* заряд ГАЗоанализатора, % (Connected_device)      */
+    uint8_t  gas_dev_charge;    /* заряд ГАЗоанализатора, % (Ble_telemetry.Connected_device)      */
     uint16_t gas_serial;        /* серийник AVIS (Ble_telemetry.gas_serial; 0=legacy)*/
     lora_channel_in_t chan[COUNT_CHAN_LORA];
 } lora_input_t;
@@ -344,7 +344,7 @@ void Lora_UpdateInputData(void)
        (shared_types.h). До переноса BLE gas_online=0 -> gas_present=0, все
        каналы недействительны -> карта сенсоров пуста и газовые блоки-секции
        НЕ формируются (правило «нет данных - нет блока», PLAN п.53).
-       МНОГОПОТОЧНОСТЬ (п.65): BLE-поток пишет Connected_device/Ble_telemetry
+       МНОГОПОТОЧНОСТЬ (п.65): BLE-поток пишет Ble_telemetry.Connected_device/Ble_telemetry
        под TX_DISABLE - здесь снимаем ЦЕЛЫЕ копии-снимки тоже под TX_DISABLE и
        работаем только с копиями (снимок не может «поплыть» посреди разбора).*/
     SNS_Dev_Type   dev_snap;
@@ -353,7 +353,7 @@ void Lora_UpdateInputData(void)
     uint8_t gas_fresh;
 
     TX_DISABLE;
-    dev_snap = Connected_device;
+    dev_snap = Ble_telemetry.Connected_device;
     tel_snap = Ble_telemetry;
     TX_RESTORE;
 
@@ -2102,7 +2102,7 @@ static void Lora_CompleteDataSet(str_lora_data_set_t *data_set)
 #if LORA_INCLUDE_GAS_SUB_BATTERY
         if ((offset + 1 + pulse_reserve) <= max_payload) {
             sub_mask |= SUB_MASK_GAS_BATTERY;
-            /* §5.2: заряд ГАЗОАНАЛИЗАТОРА (Connected_device.battery_charge_percent
+            /* §5.2: заряд ГАЗОАНАЛИЗАТОРА (Ble_telemetry.Connected_device.battery_charge_percent
                из BLE-пакета), а не батарея трекера (та - в контейнере Battery). */
             buf[offset++] = lora_in.gas_dev_charge;
         }

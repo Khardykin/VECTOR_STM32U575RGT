@@ -841,6 +841,14 @@ void DefaultConfig(SNS_CFG *pSnsCfg)
 	// пуске/сбросе к заводским калибровка не выполнялась - все поля нулевые.
 	memset(&pSnsCfg->Config_tempcal, 0, sizeof(pSnsCfg->Config_tempcal));
 	//----------------------------------------------------------------------------
+	// BLE-модуль (SNS_Ble_Type, вариант C): глобальные параметры + таблица
+	// слотов. Таблица по умолчанию пустая - заполняется конфигуратором
+	// (MACSET), поэтому все записи нулевые, slot_count = 0.
+	pSnsCfg->Config_ble.poll_period_s = 5u;		// MSDGETALL каждые 5 с (спека v1)
+	pSnsCfg->Config_ble.adv_power     = 8u;		// ADVPOWER по умолчанию (Ble_Init)
+	pSnsCfg->Config_ble.slot_count    = 0u;
+	memset(pSnsCfg->Config_ble.slot, 0, sizeof(pSnsCfg->Config_ble.slot));
+	//----------------------------------------------------------------------------
 	// Настройка Lora
 #if CONFIG_LORA
 	Lora_Cfg_ApplyDefaults(pSnsCfg);

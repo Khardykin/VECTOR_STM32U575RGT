@@ -271,20 +271,16 @@ typedef struct//
 	uint16_t            HardwareVersion;                                        // Аппаратная версия
 	uint16_t            FirmwareVersion;
 }SNS_Dev_Type;
-extern SNS_Dev_Type		Connected_device;
 
-/*--------------------------------------------------------------------------------------------------------------
-   Типы оборудования подменю «Контроль подключенного оборудования»: порядок
-   строк экрана и индексы num_connect_device[] (TFT_indicator.c). НЕ путать с
-   BLE DevType (1 маяк, 2 СИЗ, 3 браслет, 4 AVIS) - там другая нумерация.
-   CONNECT_DEV_MAC_EDIT - у каких типов MAC можно изменить в окне: СИЗ и
-   браслет (у газоанализатора и маяков MAC задан прошивкой).                  */
+//--------------------------------------------------------------------------------------------------------------
+/* Типы оборудования */
 typedef enum
 {
-  CONNECT_DEV_GAS = 0,        /* газоанализатор                                */
-  CONNECT_DEV_PPE,            /* СИЗ                                           */
-  CONNECT_DEV_BRACELET,       /* браслет (пульсометр)                          */
-  CONNECT_DEV_BEACON,         /* маяки                                         */
+  CONNECT_NO = 0,
+  CONNECT_DEV_BEACON,       /* маяки                                         */
+  CONNECT_DEV_PPE,          /* СИЗ                                           */
+  CONNECT_DEV_BRACELET,     /* браслет (пульсометр)                          */
+  CONNECT_DEV_GAS,        	/* газоанализатор                                */
   CONNECT_DEV_COUNT
 } connect_dev_type_t;
 
@@ -353,6 +349,15 @@ typedef struct
 	uint32_t		bracelet_ms;					// GetTick() последнего пакета браслета
 	uint16_t		bracelet_serial;			// серийный номер браслета
 	uint8_t			bracelet_battery;			// заряд, % (0xFF = нет данных)
+	/* --- СВОЙ BLE-модуль (состояние прибора, а не окружения) ------------------
+	   MAC читается у модуля командой AT+BLEADDR? (Ble_vector.c, CMD_BLEADDR)
+	   и дублируется сюда, чтобы карта регистров (Command_vector.c, in_map) не
+	   зависела от CONFIG_BLE. own_mac_valid = 0, пока ответ не получен
+	   (own_mac при этом = нули).                                              */
+	uint8_t			own_mac[6];					// MAC своего BLE-модуля
+	uint8_t			own_mac_valid;				// 1 = MAC считан с модуля
+	/* --- Подключённое под-устройство (AVIS) ---------------------------------- */
+	SNS_Dev_Type	Connected_device;
 } BLE_TELEMETRY;
 extern BLE_TELEMETRY		Ble_telemetry;
 
@@ -392,17 +397,41 @@ typedef struct//
 }SNS_Lora_Type;
 
 /*--------------------------------------------------------------------------------------------------------------
-   BLE-устройства комплекта: массив Sns_Cfg_struct.Config_ble[] (MAC + тип).
-   Число элементов - SNS_BLE_COUNT. В com_map массив НЕ расписывается
-   поэлементно: COM-адреса 0x0100.. вычисляются линейно по sizeof(SNS_Ble_Type)
-   (Command_vector.c, ble_reg_access) - структура может расти без правки карты.
-   Размер структуры кратен 1: mac_addr[6] + type = 7 байт.                      */
-#define SNS_BLE_COUNT	(24u)
+   BLE-конфигурация: Sns_Cfg_struct.Config_ble - ОДНА структура (вариант C).
+   Глобальные параметры модуля (период опроса, мощность) хранятся один раз,
+   таблица фильтра - массивом записей "MAC + тип". В com_map структура НЕ
+   расписывается поэлементно: COM-адреса 0x0100.. - линейное байтовое окно на
+   sizeof(Config_ble) (Command_vector.c, ble_reg_access), поэтому структура
+   может расти без правки карты.
 
-typedef struct//
+   SNS_BLE_COUNT - ёмкость таблицы комплекта: BLE_BEACONS_MAX маяков +
+   BLE_PPE_MAX единиц СИЗ + AVIS + браслет. Это состав комплекта, а НЕ лимиты
+   блоков LoRa; факт занятости слотов - SNS_Ble_Type.slot_count.
+
+   ТИП СЛОТА: хранится в нумерации connect_dev_type_t (CONNECT_DEV_*), как
+   порядок строк экрана "Контроль оборудования". В протоколе BLE (MACSET/
+   MSDGET, Mirax-Ble-protocol-v1 п.5) DevType ДРУГОЙ: 1 маяк, 2 СИЗ,
+   3 браслет, 4 AVIS. Конвертация - при сборке MACSET/разборе MSDGET.
+   Пустой слот = MAC из нулей (тип при этом не значим).                       */
+#define SNS_BLE_COUNT	(BLE_BEACONS_MAX + BLE_PPE_MAX + 2u)	/* 26 */
+
+/* Одна запись таблицы фильтра: MAC + тип, 7 байт (кратно 1).
+   type - uint8_t, а НЕ enum: enum в этом проекте занимает 4 байта RAM и
+   раздул бы запись/конфиг; значения - connect_dev_type_t. */
+typedef struct
 {
 	uint8_t				mac_addr[6];	// MAC BLE-устройства
-	uint8_t				type;			// тип устройства (см. CONNECT_DEV_*)
+	uint8_t				type;			// connect_dev_type_t (CONNECT_DEV_*)
+}SNS_Ble_Slot_Type;
+
+/* Конфигурация BLE-модуля: глобальные параметры + таблица слотов.
+   Сохраняется в SNS_CFG (внешняя flash, область CONFIG). */
+typedef struct
+{
+	uint16_t			poll_period_s;	// период опроса кэша MSDGETALL, с
+	uint8_t				adv_power;		// мощность рекламы своего модуля (ADVPOWER)
+	uint8_t				slot_count;		// занятых слотов (0..SNS_BLE_COUNT)
+	SNS_Ble_Slot_Type	slot[SNS_BLE_COUNT];
 }SNS_Ble_Type;
 
 typedef struct//
@@ -461,7 +490,7 @@ typedef struct
 {
 	SNS_CFG_Type_common   	Config_common;
 	SNS_Lora_Type			Config_lora;
-	SNS_Ble_Type			Config_ble[SNS_BLE_COUNT];
+	SNS_Ble_Type			Config_ble;
 	TEMPSENSOR_CALIB		Config_tempcal;
 	SNS_Archive_Type 		Config_archive;
 	SNS_Working_Type		Working_data;

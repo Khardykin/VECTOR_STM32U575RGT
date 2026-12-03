@@ -60,6 +60,7 @@ enum
 #define OBJ_CMD      9u   /* cmd_state                                 */
 #define OBJ_SYS     10u   /* sys_state                                 */
 #define OBJ_SNDTEST 11u
+#define OBJ_TELEMETRY 12u /* Ble_telemetry (BLE_TELEMETRY)             */
 
 typedef struct
 {
