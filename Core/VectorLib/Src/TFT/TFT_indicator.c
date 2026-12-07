@@ -23,15 +23,6 @@ uint32_t color_Chan[5] = {0xFFFFFF, 0xFF0000, 0xF9D547, 0x2ECC71, 0xEFEFF4}; // 
 uint32_t color_background[3] = {0x215CA2, 0xFFFFFF}; // синий белый
 uint32_t color_text[3] = {0xFFFFFF, 0x000000}; // белый черный
 //------------------------------------------------------------------------------
-#define INFO_LINE_HEIGHT            (25)
-#define MENU_LINE_HEIGHT            (36)   /* проектная высота строки меню, ui_ScreenMenu.c */
-#define LCD_BATTERY_CHARGE_HOLD_MS  (1500u)
-#define MEAS_VALUE_SZ               (16u)
-#define MEAS_NAME_SZ                (48u)
-#define MEAS_UNITS_SZ               (24u)
-#define MEAS_NO_DATA                "--"
-
-//------------------------------------------------------------------------------
 #if ((DEVICE_NUMBER == Dev1))
     const char Device_Label[2][15] = {
         [MIRAX] = "Vector",
@@ -56,6 +47,7 @@ static const screen_map_t scr_map[] = {
 	{SCREEN_MENU,			&ui_ScreenMenu,		ui_ScreenMenu_screen_init},
 	{SCREEN_INFO_DEVICE,	&ui_ScreenMenu,		ui_ScreenMenu_screen_init},
 	{SCREEN_SETTING,    	&ui_ScreenMenu,		ui_ScreenMenu_screen_init},
+	{SCREEN_SETTING_PASSWORD, &ui_ScreenStart,	ui_ScreenStart_screen_init},
 	{SCREEN_SETTING_DATE, &ui_ScreenStart,	ui_ScreenStart_screen_init},
 	{SCREEN_SETTING_TIME, &ui_ScreenStart,	ui_ScreenStart_screen_init},
 	{SCREEN_SETTING_LANGUAGE, &ui_ScreenStart,	ui_ScreenStart_screen_init},
@@ -66,6 +58,9 @@ static const screen_map_t scr_map[] = {
 	{SCREEN_TEXT_MESSAGE,   &ui_ScreenMenu,     ui_ScreenMenu_screen_init},
 	{SCREEN_COUNTDOWN_SHUTDOWN, &ui_ScreenStart, ui_ScreenHeadMain_screen_init},
 	{SCREEN_COUNTDOWN_SOS,      &ui_ScreenStart, ui_ScreenHeadMain_screen_init},
+	{SCREEN_COUNTDOWN_IMIT,     &ui_ScreenStart, ui_ScreenHeadMain_screen_init},
+	{SCREEN_CHARGE_CRITICAL,    &ui_ScreenStart, ui_ScreenHeadMain_screen_init},
+	{SCREEN_CHARGE_ON,          &ui_ScreenStart, ui_ScreenHeadMain_screen_init},
 };
 
 //------------------------------------------------------------------------------
@@ -135,19 +130,12 @@ const char* const lora_status_keys[8] = {
 /* Инициализация глобального контекста структур */
 ui_visibility_state_t ui_next_state;
 lcd_error_context_t   lcd_err;
-lcd_system_state_t    lcd_sys = { .last_lang = 255, .rotation = 0, .rotation_old = 0, .total_info_pages = 1, .total_device_rows = 1, .device_win_start = 0, .total_setting_rows = 1 };
+lcd_system_state_t    lcd_sys = { .last_lang = 255, .rotation = 0, .rotation_old = 0, .total_info_pages = 1, .total_device_rows = 1, .device_win_start = 0, .total_setting_rows = 1, .total_chat_pages = 1 };
 lcd_battery_anim_t    lcd_bat = { .charge_count = 0, .charge_flag = 0 };
 
 static lv_obj_t *my_screens = NULL;
 
 //===========================================================================================================================
-#define MEAS_PANEL_H         (144)
-#define MEAS_PANEL_W_HALF    (152)
-#define MEAS_PANEL_W_FULL    (311)
-#define MEAS_PANEL_X_LEFT    (-79)
-#define MEAS_PANEL_X_RIGHT   (80)
-#define MEAS_PANEL_X_FULL    (0)
-
 typedef struct {
 	uint8_t      full_width;
 	uint8_t      img_visible;
@@ -162,7 +150,8 @@ typedef struct {
 	const lv_font_t * name_font;
 	const lv_font_t * units_font;
 	uint8_t      val_color2;
-	uint8_t      name_line;
+	uint8_t      name_line;         /* 1 = одна строка (прокрутка), 0 = перенос строк   */
+	uint8_t      name_fixed_width;  /* 1 = ширина во всю панель (текст у левого края)   */
 	const void  *img_src;
 } meas_layout_t;
 
@@ -258,7 +247,11 @@ static const meas_layout_t meas_layout[MEAS_MODE_END] = {
 		.full_width = 1, .name_visible = 1,
 		.name_x = 0, .name_y = 15, .name_align = LV_ALIGN_TOP_MID,
 		.val_font = &ui_font_number85, .name_font = &ui_font_number21, .units_font = &ui_font_number21,
-		.name_line = 1, .img_src = NULL
+		/* name_line = 0 -> LV_LABEL_LONG_WRAP: страница ошибок выводится
+		   несколькими строками (ERRORS_PER_PAGE), а не бегущей строкой.
+		   name_fixed_width = 1 -> ширина во всю панель, текст у левого края
+		   (как было в однострочном режиме). */
+		.name_line = 0, .name_fixed_width = 1, .img_src = NULL
 	},
 	[MEAS_ST_LORA] = {
 		.full_width = 1, .val_visible = 1,
@@ -364,6 +357,7 @@ static void LCD_Fill_Info_Page(lv_obj_t *left_obj, lv_obj_t *right_obj, const ch
 // Статические вспомогательные функции (не видны извне)
 static void LCD_ClearErrorQueue(void);
 static void LCD_FormatErrorText(char *out_buf, uint8_t buf_size, const error_queue_item_t *item, SNS_CFG *pSnsCfg);
+static void LCD_FormatErrorPage(SNS_CFG *pSnsCfg);
 static uint32_t LCD_CalculateErrorHash(SNS_CFG *pSnsCfg);
 static void meas_reset_cache(void);   /* экран измерений пересоздан - геометрию выставить заново */
 //===========================================================================================================================
@@ -664,8 +658,9 @@ static void LCD_FormatErrorText(char *out_buf, uint8_t buf_size,
            Газовая тревога показывает ID трекера-источника (требование автора
            п.4: на дисплее виден ID сотрудника, у которого сработал ГА);
            «ID» - аббревиатура, одинаковая в обоих языках, без перевода.
-           Сообщение сервера показываем текстом (он уже UTF-8 после
-           Alert_LoraMessage), буфер очереди 40 байт - snprintf обрежет.   */
+           ТЕКСТОВОЕ СООБЩЕНИЕ сервера в очереди ошибок показываем ТОЛЬКО именем
+           статуса («Текстовое сообщение»), БЕЗ текста: сам текст читается
+           ТОЛЬКО в окне чата (требование автора).                          */
         alert_id_t id = (alert_id_t)item->error_bit;
         if ((id > ALERT_NONE) && (id < ALERT_ID_COUNT) && (Alert_IsActive(id) != 0u)) {
             if (id == ALERT_GAS_ALARM) {
@@ -678,18 +673,56 @@ static void LCD_FormatErrorText(char *out_buf, uint8_t buf_size,
                 } else {
                     snprintf(out_buf, buf_size, "%s", _(Alert_Name(id)));
                 }
-            } else if (id == ALERT_MESSAGE) {
-                const char *msg = Alert_MessageText();
-                if (msg[0] != '\0') {
-                    snprintf(out_buf, buf_size, "%s", msg);
-                } else {
-                    snprintf(out_buf, buf_size, "%s", _(Alert_Name(id)));
-                }
             } else {
+                /* Прочие статусы, в т.ч. ALERT_MESSAGE «Текстовое сообщение»:
+                   только имя статуса - ТЕКСТ сообщения в очереди ошибок НЕ
+                   показываем (читается в окне чата).                         */
                 snprintf(out_buf, buf_size, "%s", _(Alert_Name(id)));
             }
         }
     }
+}
+
+//===========================================================================================================================
+// Формирование текста СТРАНИЦЫ ошибок: до ERRORS_PER_PAGE подряд идущих ошибок
+// очереди, начиная с lcd_err.display_index, каждая с новой строки. Ошибки без
+// имени (пустая строка) пропускаются. Результат - lcd_err.current_text.
+// КОНТЕКСТ: поток LVGL Task (вызов из LCD_UpdateErrorDisplay).
+//===========================================================================================================================
+static void LCD_FormatErrorPage(SNS_CFG *pSnsCfg)
+{
+	char tmp[64];          /* одна ошибка (без разделителя строк) */
+	uint16_t pos = 0u;
+
+	lcd_err.current_text[0] = '\0';
+
+	for (uint8_t k = 0u; k < (uint8_t)ERRORS_PER_PAGE; k++)
+	{
+		uint8_t idx = (uint8_t)(lcd_err.display_index + k);
+		uint16_t full, room, len;
+
+		if (idx >= lcd_err.count) { break; }   /* страница кончилась */
+
+		LCD_FormatErrorText(tmp, (uint8_t)sizeof(tmp), &lcd_err.queue[idx], pSnsCfg);
+		if (tmp[0] == '\0') { continue; }       /* нет имени - строку не показываем */
+
+		/* Разделитель строк перед каждой ошибкой, кроме первой. */
+		if (pos != 0u)
+		{
+			if ((pos + 1u) >= sizeof(lcd_err.current_text)) { break; }
+			lcd_err.current_text[pos++] = '\n';
+		}
+
+		/* Копируем строку, оставляя место под завершающий '\0'. */
+		full = (uint16_t)strlen(tmp);
+		room = (uint16_t)(sizeof(lcd_err.current_text) - 1u - pos);
+		len  = (full > room) ? room : full;
+		memcpy(&lcd_err.current_text[pos], tmp, len);
+		pos = (uint16_t)(pos + len);
+		lcd_err.current_text[pos] = '\0';
+
+		if (len < full) { break; }   /* буфер полон - дальше не влезет */
+	}
 }
 
 //===========================================================================================================================
@@ -823,9 +856,9 @@ void LCD_UpdateErrorDisplay(SNS_CFG *pSnsCfg, uint8_t state_flashing)
 
 	uint8_t changed = LCD_CalculateErrorHash(pSnsCfg);
 
-    // Если ошибки изменились — пересобираем очередь, НО сохраняем текущий элемент
+    // Если ошибки изменились — пересобираем очередь, НО сохраняем текущую страницу
     if (changed) {
-        // 1. Запоминаем ключ текущей ошибки ДО пересборки
+        // 1. Запоминаем ключ первой ошибки текущей страницы ДО пересборки
         uint16_t saved_key = 0;
         if ((lcd_err.count > 0) && (lcd_err.display_index < lcd_err.count)) {
         	saved_key = lcd_err.queue[lcd_err.display_index].key;
@@ -834,12 +867,14 @@ void LCD_UpdateErrorDisplay(SNS_CFG *pSnsCfg, uint8_t state_flashing)
         // 2. Пересобираем очередь
         LCD_BuildErrorQueue(pSnsCfg);
 
-        // 3. Ищем сохранённый ключ в новой очереди
-        lcd_err.display_index = 0;  // По умолчанию — первая ошибка
+        // 3. Ищем сохранённый ключ и выравниваем индекс на начало страницы
+        lcd_err.display_index = 0;  // По умолчанию — первая страница
         if (saved_key != 0) {
             for (uint8_t i = 0; i < lcd_err.count; i++) {
                 if (lcd_err.queue[i].key == saved_key) {
-                	lcd_err.display_index = i;
+                	/* Страница - группа по ERRORS_PER_PAGE ошибок: встаём на её
+                	   начало, чтобы показ возобновился той же группой.         */
+                	lcd_err.display_index = (uint8_t)((i / ERRORS_PER_PAGE) * ERRORS_PER_PAGE);
                     break;
                 }
             }
@@ -847,10 +882,13 @@ void LCD_UpdateErrorDisplay(SNS_CFG *pSnsCfg, uint8_t state_flashing)
     }
 
     if (lcd_err.count > 0) {
+        /* Перелистываем СТРАНИЦУ (ERRORS_PER_PAGE ошибок) раз в секунду по фазе
+           мигания. Меняем только если ошибок больше одной страницы - иначе
+           листать нечего.                                                     */
         if ((state_flashing != prev_state_flashing) &&
-            (lcd_err.count > 1)) {
+            (lcd_err.count > ERRORS_PER_PAGE)) {
 
-        	lcd_err.display_index++;
+        	lcd_err.display_index = (uint8_t)(lcd_err.display_index + ERRORS_PER_PAGE);
             if (lcd_err.display_index >= lcd_err.count) {
             	lcd_err.display_index = 0;
             }
@@ -858,10 +896,10 @@ void LCD_UpdateErrorDisplay(SNS_CFG *pSnsCfg, uint8_t state_flashing)
         // Сохраняем состояние для следующего вызова
         prev_state_flashing = state_flashing;
 
-        if (lcd_err.display_index < lcd_err.count) {
-        	LCD_FormatErrorText(lcd_err.current_text, sizeof(lcd_err.current_text), &lcd_err.queue[lcd_err.display_index], pSnsCfg);
-        	ui_next_state.info_str = false;
-        }
+        /* Формируем текст страницы (до ERRORS_PER_PAGE ошибок, каждая с новой
+           строки) в lcd_err.current_text; печатает его meas_fill(MEAS_ERR).    */
+        LCD_FormatErrorPage(pSnsCfg);
+        ui_next_state.info_str = (lcd_err.current_text[0] == '\0');
     }
     else {
 //    	lv_label_set_long_mode(ui_LabelInfoStr, LV_LABEL_LONG_CLIP);
@@ -1096,6 +1134,80 @@ static void ui_set_obj_image_recolor_opa(lv_obj_t * obj, lv_opa_t opa, lv_style_
 }
 
 //===========================================================================================================================
+/* ============================================================================
+	  !!! ВРЕМЕННЫЙ ТЕСТ ЭКРАНА «СООБЩЕНИЯ» (ЧАТ). УДАЛИТЬ ПОСЛЕ ПРОВЕРКИ !!!
+	  Подменяет реальный снимок сообщений сервера (Alert_MessageSnapshot) на
+	  статический тестовый массив, чтобы проверить отрисовку и ПЕРЕЛИСТЫВАНИЕ
+	  чата без LoRa (CONFIG_LORA = 0). Сообщений 16, на страницу 6 (CHAT_MAX_LINES)
+	  -> три страницы: листаются кнопкой (SHORT), число страниц публикуется в
+	  lcd_sys.total_chat_pages.
+	  ИМИТАЦИЯ ALERT_MESSAGE («есть непрочитанное сообщение»): chat_test_flag -
+	  флаг для отладки: 1 = сообщение пришло. Пока 1, chat_test_alert_poll()
+	  (зовётся из LCD_Fill_Template каждый кадр) держит статус ALERT_MESSAGE
+	  (Alert_Set); вход в чат имитирует прочтение - снимает флаг и зовёт
+	  Alert_MessageMarkRead() (Alert_Clear + MsgAck). Поставить обратно:
+	  chat_test_flag = 1 в отладчике.
+	  volatile - чтобы значение не выбросил оптимизатор и было видно/меняемо в
+	  отладчике.
+	  КАК УБРАТЬ: удалить этот блок целиком, вызов chat_test_alert_poll() в
+	  LCD_Fill_Template и ветку #if CHAT_TEST_ENABLE в LCD_SubMenuChat.           */
+#define CHAT_TEST_ENABLE 1
+
+#if CHAT_TEST_ENABLE
+/* 1 = «пришло сообщение»; ставить/снимать в отладчике: chat_test_flag = 1 / 0. */
+volatile uint8_t chat_test_flag = 0u;
+
+/* Тестовые тексты (UTF-8), порядок = порядок показа в чате. Короткие, чтобы
+	  каждая запись занимала ОДНУ строку (6 записей на страницу, 16 -> 3 страницы). */
+static const char * const chat_test_text[] = {
+	   "Тест 1: проверка строки чата",
+	   "Тест 2: вторая строка",
+	   "Тест 3: короткое",
+	   "Тест 4: ещё сообщение",
+	   "Тест 5: проверка страницы 2",
+	   "Тест 6: вторая строка",
+	   "Тест 7: короткое",
+	   "Тест 8: ещё сообщение",
+	   "Тест 9: проверка страницы 3",
+	   "Тест 10: вторая строка",
+	   "Тест 11: короткое",
+	   "Тест 12: ещё сообщение",
+	   "Тест 13: проверка страницы 4",
+	   "Тест 14: вторая строка",
+	   "Тест 15: короткое",
+	   "Тест 16: последнее сообщение",
+};
+#define CHAT_TEST_COUNT ((uint8_t)(sizeof(chat_test_text) / sizeof(chat_test_text[0])))
+
+/* Размер локальных буферов чата: тест даёт больше сообщений, чем реальное
+	  кольцо (ALERT_MSG_STORE_COUNT). В рабочем коде - ALERT_MSG_STORE_COUNT. */
+#define CHAT_MSG_SLOTS  ((uint8_t)CHAT_TEST_COUNT)
+
+/* Опрос отладочного флага -> статус ALERT_MESSAGE (имитация «пришло/прочитано»).
+	  КОНТЕКСТ: поток LVGL Task (LCD_Fill_Template, каждый кадр). */
+static void chat_test_alert_poll(void)
+{
+	if (chat_test_flag != 0u) { Alert_Set(ALERT_MESSAGE); }
+	else                      { Alert_Clear(ALERT_MESSAGE); }
+}
+
+/* Снимок тестовых сообщений (аналог Alert_MessageSnapshot). Время 0 -> в чате
+	  печатается 00:00 (+ рабочий offset). Возврат - число записей.
+	  КОНТЕКСТ: поток LVGL Task (LCD_SubMenuChat).                               */
+static uint8_t chat_test_snapshot(alert_msg_t *out, uint8_t max)
+{
+	uint8_t n = 0u;
+	for (uint8_t i = 0u; (i < CHAT_TEST_COUNT) && (n < max); i++)
+	{
+		out[n].time = 0u;
+		out[n].seq  = (uint8_t)(i + 1u);
+		snprintf(out[n].text, sizeof(out[n].text), "%s", chat_test_text[i]);
+		n++;
+	}
+	return n;
+}
+#endif
+
 uint8_t state_rotation = 0;
 uint8_t state_rotation_old = 0;
 uint16_t LCD_Fill_Template(SNS_CFG *pSnsCfg)
@@ -1154,7 +1266,11 @@ uint16_t LCD_Fill_Template(SNS_CFG *pSnsCfg)
            meas_reset_cache). Дёшево: сбрасываем только при смене экрана. */
         meas_reset_cache();
     }
-	return state_screen_change;
+
+#if CHAT_TEST_ENABLE
+ chat_test_alert_poll();   /* ТЕСТ (удалить): опрос флага ALERT_MESSAGE */
+#endif
+ return state_screen_change;
 }
 
 //===========================================================================================================================
@@ -1203,9 +1319,11 @@ void ui_apply_visibility(void)
 }
 
 //===========================================================================================================================
-// Иконка радиомодуля в заголовке (ui_ImageLora) - указание автора: картинка
-// меняется «в зависимости от конфигурации не только define, а и еще ST_COMMON
-// State в SNS_CFG_Type_common».
+// Иконки статусов в заголовке: радиомодуль (ui_ImageLora) + прочие модульные
+// иконки (ui_ImageExchange/ui_ImageBLE/ui_ImageGPS) - каждая по своему биту
+// ST_COMMON (Avis DisplayIndication). Радиомодуль (ui_ImageLora) - указание
+// автора: картинка меняется «в зависимости от конфигурации не только define, а
+// и еще ST_COMMON State в SNS_CFG_Type_common».
 //   КАРТИНКА - по конфигурации сборки (config_device.h), приоритет по порядку
 //   #if (иконка одна, хотя конфигов может быть включено несколько):
 //     CONFIG_LORA  -> ui_img_imagehead_lora_png   (assets/ImageHead/Lora.png, 19x13);
@@ -1251,6 +1369,18 @@ void LCD_RadioIcon(void)
 		ui_set_img_src(ui_ImageLora, src);
 	}
 	SET_LORA(on);
+
+	/* Прочие модульные иконки заголовка - по своим битам ST_COMMON
+	   (Avis DisplayIndication: SET_EXCHANGE/SET_BLE/SET_GPS по
+	   TEST_STATUS_COMMON_BIT):
+	     ui_ImageExchange <- ST_COMMON_BIT_DATA_EXCHANGE (режим обмена, UART5);
+	     ui_ImageBLE      <- ST_COMMON_BIT_TURN_ON_BLE;
+	     ui_ImageGPS      <- ST_COMMON_BIT_TURN_ON_GPS.
+	   Своих битов у иконок WIFI/LoraMesh/LTE-полос в enum ST_COMMON нет -
+	   они остаются скрытыми (LCD_Image_SET(0) в LCD_Fill_Template). */
+	SET_EXCHANGE((TEST_STATUS_COMMON_BIT(ST_COMMON_BIT_DATA_EXCHANGE) != 0u) ? 1u : 0u);
+	SET_BLE((TEST_STATUS_COMMON_BIT(ST_COMMON_BIT_TURN_ON_BLE) != 0u) ? 1u : 0u);
+	SET_GPS((TEST_STATUS_COMMON_BIT(ST_COMMON_BIT_TURN_ON_GPS) != 0u) ? 1u : 0u);
 }
 
 //===========================================================================================================================
@@ -1328,11 +1458,6 @@ void LCD_SubMenu_Single(uint8_t num, uint16_t roller)
 // На экран INFO: "25.1 °C", "46.3 %", "101.3 кПа"; датчик не ответил - "--".
 // КОНТЕКСТ: поток LVGL Task.
 //===========================================================================================================================
-/* Индексы величин для info_fmt_env() - порядок как в env_labels: T, H, P. */
-#define INFO_ENV_TEMP               (0u)
-#define INFO_ENV_HUM                (1u)
-#define INFO_ENV_PRESS              (2u)
-
 static int32_t info_round(float v)
 {
 	return (int32_t)((v >= 0.0f) ? (v + 0.5f) : (v - 0.5f));
@@ -1479,9 +1604,9 @@ void LCD_SubMenuInfo(SNS_CFG *pSnsCfg, uint8_t num)
 
     // --- 6. Расчет страниц ---
 #if (CONFIG_MODEL_LCD == 0)
-    const uint8_t LINES_PER_PAGE = 5;
+    const uint8_t LINES_PER_PAGE = 7;
 #elif (CONFIG_MODEL_LCD == 1)
-    const uint8_t LINES_PER_PAGE = 5;
+    const uint8_t LINES_PER_PAGE = 7;
 #endif
 
     if (total_count == 0) {
@@ -1502,7 +1627,7 @@ void LCD_SubMenuInfo(SNS_CFG *pSnsCfg, uint8_t num)
     }
 
     // --- 7. Отрисовка ---
-    /* выполнен в коде: высота строки INFO_LINE_HEIGHT = 25 px,
+    /* выполнен в коде: высота строки INFO_LINE_HEIGHT = 17 px,
        высота Panel1 = число строк страницы × 25; лейблы прижаты к ВЕРХНЕМУ
        краю (имена - слева, значения - справа: оба TOP_LEFT наложились бы
        друг на друга - две колонки). Видимость: в дизайне SquareLine Panel1 и
@@ -1515,7 +1640,7 @@ void LCD_SubMenuInfo(SNS_CFG *pSnsCfg, uint8_t num)
     ui_set_obj_hidden(ui_Panel3, true);
     ui_set_obj_align(ui_LabelLeft0, LV_ALIGN_TOP_LEFT);
     ui_set_obj_align(ui_LabelRight0, LV_ALIGN_TOP_RIGHT);
-    lv_obj_set_height(ui_Panel0, (int32_t)count_on_page * INFO_LINE_HEIGHT);
+    lv_obj_set_height(ui_Panel0, ((int32_t)count_on_page * INFO_LINE_HEIGHT) + 25);
 
     /* INFO переиспользует панели меню (Panel0..3): LCD_Menu/LCD_SubMenuSetting
        красят их под выбранный пункт (синий градиент + белый текст) и запоминают
@@ -1536,6 +1661,180 @@ void LCD_SubMenuInfo(SNS_CFG *pSnsCfg, uint8_t num)
     }
 
     LCD_Fill_Info_Page(ui_LabelLeft0, ui_LabelRight0, labels, values, start_idx, count_on_page);
+}
+
+//===========================================================================================================================
+// Экран «Сообщения» (чат, SCREEN_TEXT_MESSAGE): ОДИН ui_LabelLeft0, каждая
+// запись - «ЧЧ:ММ: текст», каждое сообщение с НОВОЙ строки. Сообщение может
+// занимать НЕСКОЛЬКО строк (перенос по ширине панели) - тогда на страницу их
+// влезает меньше; сообщения НЕ разрываются между страницами (показываем
+// ЦЕЛОКОМ). Число строк записи оцениваем по длине текста (шрифт number14,
+// панель 308 px -> ~CHAT_CHARS_PER_LINE символов на строку). num - страница
+// (state_submenu); число страниц публикуем в lcd_sys.total_chat_pages. Вход сюда
+// уже снял статус ALERT_MESSAGE (Menu_GoTo -> Alert_MessageMarkRead).
+// КОНТЕКСТ: поток LVGL Task, вызов из Menu_Draw().
+//===========================================================================================================================
+/* Число символов (code points) в UTF-8-строке: байты-продолжения (10xxxxxx)
+   не считаем - иначе кириллица (2 байта/символ) завышала бы число строк.     */
+static uint16_t chat_utf8_len(const char *s)
+{
+	uint16_t n = 0u;
+	if (s == NULL) { return 0u; }
+	while (*s != '\0')
+	{
+		if (((uint8_t)*s & 0xC0u) != 0x80u) { n++; }
+		s++;
+	}
+	return n;
+}
+
+/* Оценка числа строк, которые займёт запись «ЧЧ:ММ: текст» (минимум 1). */
+static uint8_t chat_msg_lines(const alert_msg_t *m)
+{
+	uint32_t chars = 7u + (uint32_t)chat_utf8_len(m->text);   /* "ЧЧ:ММ: " + текст */
+	uint32_t lines = (chars + CHAT_CHARS_PER_LINE - 1u) / CHAT_CHARS_PER_LINE;
+	if (lines == 0u) { lines = 1u; }
+	if (lines > 0xFFu) { lines = 0xFFu; }
+	return (uint8_t)lines;
+}
+
+void LCD_SubMenuChat(SNS_CFG *pSnsCfg, uint8_t num)
+{
+	static alert_msg_t chat_msg[CHAT_MSG_SLOTS];   /* ТЕСТ: CHAT_MSG_SLOTS (иначе ALERT_MSG_STORE_COUNT) */
+	/* Буфер текста страницы: не более CHAT_MAX_LINES записей (каждая >= 1 строки),
+	   каждая <= "ЧЧ:ММ: " + ALERT_MSG_UTF8_LEN байт - запас с полем. */
+	static char        chat_buf[CHAT_MAX_LINES * (ALERT_MSG_UTF8_LEN + 16u)];
+	static char        chat_time[CHAT_MSG_SLOTS][8];
+	uint8_t lines_per_msg[CHAT_MSG_SLOTS];
+	uint8_t page_start[CHAT_MSG_SLOTS + 1u];
+	uint8_t total;
+	uint8_t n_pages;
+	uint8_t page;
+	uint8_t i;
+	uint8_t start;
+	uint8_t stop;
+	uint16_t pos = 0u;
+
+	total = Alert_MessageSnapshot(chat_msg, CHAT_MSG_SLOTS);
+#if CHAT_TEST_ENABLE
+	/* ТЕСТ (удалить): реальные сообщения LoRa выключены (CONFIG_LORA=0) -
+	   подменяем снимок тестовым массивом, чтобы проверить отрисовку чата. */
+	total = chat_test_snapshot(chat_msg, CHAT_MSG_SLOTS);
+	/* Имитация прочтения: вход в чат снимает флаг «пришло сообщение» (дальше
+	   chat_test_alert_poll снимет ALERT_MESSAGE) и помечает LoRa (MsgAck). */
+	if (chat_test_flag != 0u) {
+		chat_test_flag = 0u;
+		Alert_MessageMarkRead();
+	}
+#endif
+
+	/* Заголовок подраздела (как LCD_SubMenu_Single): Panel0 + LabelLeft0. */
+	ui_set_obj_align(ui_LabelLeft0, LV_ALIGN_CENTER);
+	ui_set_label_text(ui_LabelLeft0, _("Сообщения"));
+	ui_set_obj_hidden(ui_Panel0, false);
+	ui_set_obj_hidden(ui_LabelLeft0, false);
+	ui_set_obj_hidden(ui_LabelRight0, true);
+	ui_set_obj_hidden(ui_Panel1, true);
+	ui_set_obj_hidden(ui_Panel2, true);
+	ui_set_obj_hidden(ui_Panel3, true);
+
+	if (total == 0u)
+	{
+		ui_set_obj_align(ui_LabelLeft0, LV_ALIGN_TOP_LEFT);
+		lv_obj_set_width(ui_LabelLeft0, (int32_t)CHAT_LABEL_WIDTH);
+		lv_label_set_long_mode(ui_LabelLeft0, LV_LABEL_LONG_WRAP);
+		ui_set_label_text(ui_LabelLeft0, _("Нет сообщений"));
+		lv_obj_set_height(ui_Panel0, CHAT_PANEL_HEIGHT);
+		lcd_sys.total_chat_pages = 1u;
+		return;
+	}
+
+	/* Число строк каждой записи. */
+	for (i = 0u; i < total; i++)
+	{
+		lines_per_msg[i] = chat_msg_lines(&chat_msg[i]);
+	}
+
+	/* Разбиение на страницы: копим ЦЕЛЫЕ записи, пока сумма строк <= CHAT_MAX_LINES.
+	   Запись, не влезающая вместе с предыдущими, уходит на следующую страницу
+	   целиком (page_start[n] - индекс её первой записи).                       */
+	n_pages = 0u;
+	i = 0u;
+	while (i < total)
+	{
+		uint8_t acc = 0u;
+		page_start[n_pages] = i;
+		n_pages++;
+		while (i < total)
+		{
+			if (((uint16_t)acc + (uint16_t)lines_per_msg[i] > (uint16_t)CHAT_MAX_LINES) &&
+			    (acc > 0u))
+			{
+				break;
+			}
+			acc = (uint8_t)(acc + lines_per_msg[i]);
+			i++;
+		}
+	}
+	page_start[n_pages] = total;
+
+	page  = (num < n_pages) ? num : 0u;
+	start = page_start[page];
+	stop  = page_start[page + 1u];
+	lcd_sys.total_chat_pages = n_pages;
+
+	/* Сборка текста страницы: "ЧЧ:ММ: текст" + '\n' между записями. */
+	for (i = start; i < stop; i++)
+	{
+		time_t t = (time_t)(chat_msg[i].time + pSnsCfg->Working_data.working_hours_offset);
+		struct tm *tm_ptr = gmtime(&t);
+		if (tm_ptr != NULL)
+		{
+			snprintf(chat_time[i], sizeof(chat_time[i]), "%02u:%02u",
+			         (unsigned)tm_ptr->tm_hour, (unsigned)tm_ptr->tm_min);
+		}
+		else
+		{
+			snprintf(chat_time[i], sizeof(chat_time[i]), "--:--");
+		}
+		if (i > start)
+		{
+			if (pos < (uint16_t)(sizeof(chat_buf) - 1u)) { chat_buf[pos++] = '\n'; }
+		}
+		if (pos < (uint16_t)(sizeof(chat_buf) - 1u))
+		{
+			int w = snprintf(&chat_buf[pos], sizeof(chat_buf) - pos, "%s: %s",
+			                 chat_time[i], chat_msg[i].text);
+			if (w > 0) { pos = (uint16_t)(pos + (uint16_t)w); }
+		}
+	}
+	chat_buf[pos] = '\0';
+
+	/* Отрисовка: один label на всю страницу, перенос по ширине панели. */
+	ui_set_obj_align(ui_LabelLeft0, LV_ALIGN_TOP_LEFT);
+	lv_obj_set_width(ui_LabelLeft0, (int32_t)CHAT_LABEL_WIDTH);
+	lv_label_set_long_mode(ui_LabelLeft0, LV_LABEL_LONG_WRAP);
+	ui_set_label_text(ui_LabelLeft0, chat_buf);
+	lv_obj_set_height(ui_Panel0, CHAT_PANEL_HEIGHT);
+}
+
+//===========================================================================================================================
+// Экран голосовых сообщений (SCREEN_VOICE_MESSAGE): задел автора - пока только
+// заголовок (список/проигрывание появятся вместе с голосовой почтой). Иначе
+// после перехода экран остался бы с прежним содержимым.
+// КОНТЕКСТ: поток LVGL Task, вызов из Menu_Draw().
+//===========================================================================================================================
+void LCD_SubMenuVoice(uint8_t num)
+{
+ (void)num;
+ ui_set_obj_align(ui_LabelLeft0, LV_ALIGN_CENTER);
+ ui_set_label_text(ui_LabelLeft0, _("Голосовые сообщения"));
+ ui_set_obj_hidden(ui_Panel0, false);
+ ui_set_obj_hidden(ui_LabelLeft0, false);
+ ui_set_obj_hidden(ui_LabelRight0, true);
+ ui_set_obj_hidden(ui_Panel1, true);
+ ui_set_obj_hidden(ui_Panel2, true);
+ ui_set_obj_hidden(ui_Panel3, true);
 }
 
 //===========================================================================================================================
@@ -1801,12 +2100,23 @@ void LCD_Language(uint8_t lang, uint8_t rank)
 	   подсветка выбранной позиции: значение языка / «Сохранить» / «Отмена». */
 	ui_update_input_panel_head_enter(name, (int8_t)rank, -1, 1u, 2u,
 	                                 (uint16_t)ROLLER_LANGUAGE);
+}
 
-	/* Мигания нет - все три позиции видимы постоянно (снять возможное
-	   скрытие, оставшееся от другого окна). */
-	ui_set_obj_hidden(ui_LabelSetEnter, false);
-	ui_set_obj_hidden(ui_LabelOk,       false);
-	ui_set_obj_hidden(ui_LabelBack,     false);
+//===========================================================================================================================
+/* Окно ввода пароля (SCREEN_SETTING_PASSWORD): заголовок «Введите пароль»,
+    в ui_LabelSetEnter — набранное число (3 разряда, мигает текущий разряд).
+    Позиции: 0..2 — разряды числа, 3 — «Подтвердить» (Ok), 4 — «Отмена» (Back).
+    КОНТЕКСТ: поток LVGL Task. */
+void LCD_Password(uint16_t value, uint8_t rank, uint8_t state_flashing)
+{
+	char pwd_str[18];
+    sprintf(pwd_str, "%03d", value);
+    //-------------------------------
+	int8_t b_idx = (state_flashing && (rank >= 0) && (rank <= 2)) ? (rank) : -1;
+
+	/* Заголовок «Введите пароль», тексты кнопок и подсветка выбранной
+	   позиции. Ok/Back — позиции 3/4. */
+	ui_update_input_panel_head_enter(pwd_str, rank, b_idx, 3, 4, ROLLER_PASSWORD);
 }
 
 //===========================================================================================================================
@@ -1827,7 +2137,6 @@ static void meas_reset_cache(void)
 		m_cache.value[i][0] = '\0';
 	}
 }
-
 
 //===========================================================================================================================
 // Форматирование значений
@@ -1962,13 +2271,13 @@ void LCD_Measure(uint8_t panel, uint8_t mode, const char *value, const char *nam
 		ui_set_obj_align(nm, L->name_align);
 		ui_set_obj_pos(nm, L->name_x, L->name_y);
 		ui_set_obj_font(nm, L->name_font, LV_PART_MAIN);
-		/* «Ошибки»: строка во всю ширину панели (минус паддинги темы), длинный
-		   текст прокручивается; иначе ширина по содержимому - как в дизайне
-		   SquareLine. Ставим только при смене раскладки: LV_SIZE_CONTENT с
-		   фактической шириной не сравнивается, и ui_set_obj_width дёргал бы
-		   lv_obj_set_width() зря. Паддинги читаем из СТИЛЕЙ (они свежи всегда),
-		   а не через lv_obj_get_content_width() - см. panel_w. */
-		if (L->name_line != 0u)
+		/* «Ошибки»: строка во всю ширину панели (минус паддинги темы) - текст у
+		   левого края (name_fixed_width=1 при переносе строк); иначе ширина по
+		   содержимому - как в дизайне SquareLine. Ставим только при смене
+		   раскладки: LV_SIZE_CONTENT с фактической шириной не сравнивается, и
+		   ui_set_obj_width дёргал бы lv_obj_set_width() зря. Паддинги читаем из
+		   СТИЛЕЙ (они свежи всегда), а не через lv_obj_get_content_width(). */
+		if ((L->name_line != 0u) || (L->name_fixed_width != 0u))
 		{
 			lv_obj_set_width(nm, panel_w - lv_obj_get_style_pad_left(pnl, LV_PART_MAIN)
 										  - lv_obj_get_style_pad_right(pnl, LV_PART_MAIN));
@@ -2010,7 +2319,7 @@ void LCD_Measure(uint8_t panel, uint8_t mode, const char *value, const char *nam
 //       signal_db_hz = C/No «золотой четвёрки» (решение автора: уровень
 //       сигнала на экране измерений берём отсюда; на экране он подписан
 //       «RSSI:» без единиц, дБм появятся с BLE/LoRa-источником);
-//   ошибки                         - current_error_text[40] (заполняет
+//   ошибки                         - current_text[128] (заполняет
 //       LCD_UpdateErrorDisplay() этого файла, вызов - в Menu_Draw);
 //       режим MEAS_ERR в ротацию страниц не входит - вызывается напрямую.
 // Источников ПОКА НЕТ (решение автора - заглушки) -> MEAS_NO_DATA:
@@ -2360,6 +2669,55 @@ void LCD_Battery(uint16_t precent, uint16_t state_flashing)
 	snprintf((char*)str_lcd, sizeof(str_lcd), "%d%%", (int)precent);
 #endif
 	ui_set_label_text(ui_LabelPercent, (char*)str_lcd);
+}
+
+//===========================================================================================================================
+/* Индикация заряда при ВЫКЛЮЧЕННОМ приборе (DisplayChargeIndicationTurnOff,
+	  Avis DisplayChargeIndicationTurnOff): панель заголовка ui_PanelHeadEnter
+	  БЕЗ кнопок - кнопки ui_LabelOk/ui_LabelBack скрыты, только текст.
+	    ui_LabelHeadEnter - ЗАГОЛОВОК состояния: critical != 0 - «Низкий заряд
+	                       батареи», иначе - «Зарядка»;
+	    ui_LabelSetEnter  - ВСЕГДА текущий заряд (percent, "NN%"), крупным
+	                       шрифтом 36.
+	  Заряд (percent) - live-значение Battery_System (sensors_status.
+	  battery_charge_percent, MAX17048). Вызывается из Menu_Draw() (case
+	  SCREEN_CHARGE_CRITICAL/SCREEN_CHARGE_ON): функция снимает флаг видимости
+	  ui_next_state.head_enter, а показывает панель общий ui_apply_visibility()
+	  в конце Menu_Draw.
+	  КОНТЕКСТ: поток LVGL Task (Menu_Draw). */
+void LCD_ChargeIndication(uint8_t critical, uint16_t percent)
+{
+	/* Кнопки в этом окне не используются - только текст. */
+	ui_set_obj_hidden(ui_LabelOk,   true);
+	ui_set_obj_hidden(ui_LabelBack, true);
+	/* Снять выделение разряда/подсветку, оставшиеся от окон ввода. */
+	ui_set_label_selection(ui_LabelSetEnter, LV_LABEL_TEXT_SELECTION_OFF, LV_LABEL_TEXT_SELECTION_OFF);
+
+	/* Заголовок: критический заряд либо «Зарядка». */
+	ui_set_label_text(ui_LabelHeadEnter, (critical != 0u) ? _("Низкий заряд батареи")
+	                                                     : _("Зарядка"));
+	ui_set_obj_hidden(ui_LabelHeadEnter, false);
+
+	/* Значение - ВСЕГДА текущий заряд ("NN%"), крупным шрифтом. */
+	ui_set_obj_font(ui_LabelSetEnter, &ui_font_number36, LV_PART_MAIN);
+	snprintf((char*)str_lcd, sizeof(str_lcd), "%u%%", (unsigned)percent);
+	ui_set_label_text(ui_LabelSetEnter, (const char*)str_lcd);
+
+	ui_set_obj_hidden(ui_LabelSetEnter, false);
+
+	/* Выключенный прибор: все статусные иконки заголовка (их взводит
+	   LCD_RadioIcon по битам ST_COMMON_BIT_TURN_ON_*) погашены. Макросы
+	   SET_*(0) ставят ui_next_state.* = 1 = «скрыто». */
+	SET_MIRAX(0);
+	SET_LORA(0);
+	SET_LORA_MESH(0);
+	SET_WIFI(0);
+	SET_GPS(0);
+	SET_BLE(0);
+	SET_EXCHANGE(0);
+	SET_LTE_VEC(0);
+
+	ui_next_state.head_enter = false;
 }
 
 //===========================================================================================================================

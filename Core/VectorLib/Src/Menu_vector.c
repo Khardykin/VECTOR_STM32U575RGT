@@ -79,10 +79,22 @@ static struct tm s_dt_tm;
 static uint8_t   s_dt_rank = 0u;
 
 /* Выбор языка (SCREEN_SETTING_LANGUAGE): выбранный язык (RUS/EN) и позиция
-   курсора (0 - значение языка, 1 - «Сохранить», 2 - «Отмена»).
-   КОНТЕКСТ: поток LVGL Task. */
+    курсора (0 - значение языка, 1 - «Сохранить», 2 - «Отмена»).
+    КОНТЕКСТ: поток LVGL Task. */
 static uint8_t   s_lang_sel  = 0u;
 static uint8_t   s_lang_rank = 0u;
+
+/* Ввод пароля для входа в SCREEN_SETTING (по образцу Avis):
+    password_set[0] — набранное число (3 разряда: 100, 10, 1);
+    password_rank — текущий разряд (0 = сотни, 1 = десятки, 2 = единицы);
+    3 = «Подтвердить», 4 = «Отмена».
+    КОНТЕКСТ: поток LVGL Task (menu_navigate). */
+#define PASSWORD_ON (1)
+#if (PASSWORD_ON == 1)
+static uint16_t  s_pwd_set[2] = {0, 0};
+static uint8_t   s_pwd_rank = 0u;
+static uint8_t   s_pwd_num  = 0u;
+#endif
 
 /* Тайминги кнопок (мс; button_count считает TIM3 1 кГц = мс). */
 #define BUTTON_PRESS_SHORT  ((uint32_t)VECTOR_MENU_PRESS_SHORT_MS)
@@ -146,11 +158,15 @@ static uint8_t   s_lang_rank = 0u;
    LCD_SubMenuDeviceList (lcd_sys.total_device_rows, аналог total_info_pages).
    До первой отрисовки списка значение 0 - считаем за 1 (листать нечего). */
 #define MENU_DEVICE_ROWS    ((lcd_sys.total_device_rows != 0u) ? lcd_sys.total_device_rows : 1u)
+/* Страниц списка сообщений сервера (чат, LCD_SubMenuChat): публикует отрисовка
+   в lcd_sys.total_chat_pages (аналог total_info_pages). */
+#define MENU_CHAT_PAGES     ((lcd_sys.total_chat_pages != 0u) ? lcd_sys.total_chat_pages : 1u)
 #else
 #define MENU_INFO_PAGES     (1u)
 #define MENU_SETTING_ROWS   (1u)
 #define MENU_CONNECT_ROWS   (1u)
 #define MENU_DEVICE_ROWS    (1u)
+#define MENU_CHAT_PAGES     (1u)
 #endif
 
 /* Состояние декодера ОДНОЙ кнопки (владелец - Menu_Run, поток LVGL Task).
@@ -349,13 +365,75 @@ static void setting_datetime_save(void)
 }
 
 /* Вход в выбор языка: текущий язык из конфига, позиция - поле языка.
-   КОНТЕКСТ: поток LVGL Task (menu_navigate -> SCREEN_SETTING).           */
+    КОНТЕКСТ: поток LVGL Task (menu_navigate -> SCREEN_SETTING).           */
 static void setting_language_enter(void)
 {
   s_lang_sel  = (uint8_t)Sns_Cfg_struct.application_language;
   s_lang_rank = 0u;
   Menu_GoTo((uint8_t)SCREEN_SETTING_LANGUAGE);
 }
+
+/* ============================================================================
+ *                              ВВОД ПАРОЛЯ (по образцу Avis)
+ * ============================================================================ */
+
+/* Инициализация ввода пароля: обнуляем набранное число, разряд 2 (сотни).
+    КОНТЕКСТ: поток LVGL Task (menu_navigate -> SCREEN_SETTING).           */
+#if (PASSWORD_ON == 1)
+static void setting_password_enter(uint8_t num)
+{
+	s_pwd_num = num;
+	s_pwd_rank  = 0u;   /* начинаем с разряда сотен */
+	Menu_GoTo((uint8_t)SCREEN_SETTING_PASSWORD);
+}
+
+/* Инкремент текущего разряда пароля (Avis: Enter_password).
+    КОНТЕКСТ: поток LVGL Task (menu_navigate -> SCREEN_SETTING_PASSWORD).  */
+static void setting_password_inc(void)
+{
+  uint16_t delpassword;
+  uint16_t count_dec;
+
+  if (s_pwd_rank == 0u)
+  {
+    delpassword = 100u;
+    count_dec = s_pwd_set[s_pwd_num];
+  }
+  else if (s_pwd_rank == 1u)
+  {
+    delpassword = 10u;
+    count_dec = s_pwd_set[s_pwd_num] % 100u;
+  }
+  else /* s_pwd_rank == 3u */
+  {
+    delpassword = 1u;
+    count_dec = s_pwd_set[s_pwd_num] % 10u;
+  }
+
+  /* Инкремент текущего разряда (0..9 -> 0) */
+  count_dec = (count_dec / delpassword) + 1u;
+  if (count_dec > 9u){
+	  s_pwd_set[s_pwd_num] -= 9*delpassword;
+  }
+  else{
+	  s_pwd_set[s_pwd_num] += 1*delpassword;
+  }
+}
+
+/* Проверка набранного пароля: возвращает 1 если совпало с PASSWORD_SETTING_VAL.
+    КОНТЕКСТ: поток LVGL Task.                                             */
+static uint16_t setting_password_check(uint8_t num)
+{
+  return (s_pwd_set[num]);
+}
+
+/* Получить текущий разряд пароля (для отображения мигания).
+    Возврат: 0..2 = разряды числа, 3 = «Подтвердить», 4 = «Отмена».       */
+static uint8_t setting_password_get_rank(void)
+{
+	return s_pwd_rank;
+}
+#endif
 
 /* Подтвердить выбор языка (кнопка «Сохранить»): запись в конфиг и
    dirty_data -> SaveConfig при возврате на главный экран.
@@ -500,6 +578,15 @@ void Menu_Draw(void)
     case SCREEN_SETTING:
     	LCD_SubMenuSetting(&Sns_Cfg_struct, menu_status.state_submenu);
     	break;
+    case SCREEN_TEXT_MESSAGE:
+    	/* Список текстовых сообщений сервера (чат): «время: текст», каждое
+    	   сообщение с новой строки. num - страница (state_submenu). */
+    	LCD_SubMenuChat(&Sns_Cfg_struct, menu_status.state_submenu);
+    	break;
+    case SCREEN_VOICE_MESSAGE:
+    	/* Голосовые сообщения - задел автора (экран-заглушка). */
+    	LCD_SubMenuVoice(menu_status.state_submenu);
+    	break;
     case SCREEN_SETTING_DATE:
     	/* Всплывающее окно настройки ДАТЫ (панель ввода на top layer): разряды
     	   0..7, 8 - «Отмена» (Back), 9 - Ok; разряд мигает по фазе
@@ -512,10 +599,17 @@ void Menu_Draw(void)
     	LCD_Time(&s_dt_tm, s_dt_rank, state_flashing_system);
     	break;
     case SCREEN_SETTING_LANGUAGE:
-    	/* Всплывающее окно выбора языка: подсвечена текущая позиция (значение/
-    	   «Сохранить»/«Отмена»), без мигания. */
-    	LCD_Language(s_lang_sel, s_lang_rank);
-    	break;
+     	/* Всплывающее окно выбора языка: подсвечена текущая позиция (значение/
+     	   «Сохранить»/«Отмена»), без мигания. */
+     	LCD_Language(s_lang_sel, s_lang_rank);
+     	break;
+#if (PASSWORD_ON == 1)
+    case SCREEN_SETTING_PASSWORD:
+     	/* Всплывающее окно ввода пароля: разряды 0..2 (мигают по фазе),
+     	   3 - «Подтвердить» (Ok), 4 - «Отмена» (Back).                  */
+     	LCD_Password(s_pwd_set[s_pwd_num], setting_password_get_rank(), state_flashing_system);
+     	break;
+#endif
     case SCREEN_CONNECT_DEVICE:
     	LCD_SubMenuConnect(&Sns_Cfg_struct, menu_status.state_submenu);
     	break;
@@ -528,10 +622,23 @@ void Menu_Draw(void)
     	LCD_MacInput(menu_status.state_submenu);
     	break;
     case SCREEN_COUNTDOWN_SHUTDOWN:
+    case SCREEN_COUNTDOWN_IMIT:
     	LCD_CountdownToShutdown(((uint32_t)TEST_TIMER_RUN(TIMER_SHUTDOWN) + 999u) / 1000u);
     	break;
     case SCREEN_COUNTDOWN_SOS:
     	LCD_CountdownToSOS(((uint32_t)TEST_TIMER_RUN(TIMER_PRESS_SOS) + 999u) / 1000u, TEST_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_SOS));
+    	break;
+    case SCREEN_CHARGE_CRITICAL:
+    	/* Заряд при ВЫКЛЮЧЕННОМ приборе: критический заряд - панель заголовка
+    	   ui_PanelHeadEnter БЕЗ кнопок, ui_LabelHeadEnter «Низкий заряд батареи»,
+    	   ui_LabelSetEnter - текущее значение заряда
+    	   (DisplayChargeIndicationTurnOff -> Menu_GoTo).                      */
+    	LCD_ChargeIndication(1u, sensors_status.battery_charge_percent);
+    	break;
+    case SCREEN_CHARGE_ON:
+    	/* Заряд при ВЫКЛЮЧЕННОМ приборе: идёт зарядка - ui_LabelHeadEnter
+    	   «Зарядка», ui_LabelSetEnter - текущее значение заряда.             */
+    	LCD_ChargeIndication(0u, sensors_status.battery_charge_percent);
     	break;
     default:   /* START/CONNECT/MESSAGE - экраны автора (ждут отрисовку) */
       break;
@@ -565,6 +672,13 @@ void Menu_GoTo(uint8_t screen)
   }
   menu_status.screen_prev     = menu_status.screen;
   menu_status.screen          = screen;
+  /* Экран «Сообщения» (чат): вход СНИМАЕТ статус ALERT_MESSAGE и помечает LoRa
+     на отправку MsgAck - «сбрасывается только когда заходим в чат» (требование
+     автора). Записи кольца остаются видимыми на экране (LCD_SubMenuChat).   */
+  if (screen == (uint8_t)SCREEN_TEXT_MESSAGE)
+  {
+    Alert_MessageMarkRead();
+  }
   menu_status.state_submenu   = 0u;
   menu_status.screen_since_ms = VTICK_MS();
   menu_status.cnt_screens++;
@@ -890,13 +1004,13 @@ static void Menu_TurnOff(void)
  *  реестр Alert (ALERT_SHUTDOWN / ALERT_SOS_COUNTDOWN). Отпустил раньше -
  *  отмена (таймер + статус гаснут). Досчитал - действие.
  *  КОНТЕКСТ: поток LVGL Task (Menu_Run, 100 мс).                              */
-static uint8_t s_cnt_kind = 0u;   /* 0 = нет, 1 = выключение, 2 = SOS */
+static uint8_t s_cnt_kind = 0u;   /* 0 = нет, 1 = выключение, 2 = SOS, 3 = автовыключение (имитация) */
 static uint8_t s_cnt_return = 0u; /* экран возврата после отсчёта */
 static uint8_t s_cnt_final = 0u;  /* уже в финальной фазе (< 1000 мс) */
 
 static void countdown_cancel(void)
 {
-  if (s_cnt_kind == 1u)      { RESET_TIMER(TIMER_SHUTDOWN);   Alert_Clear(ALERT_SHUTDOWN);}
+  if ((s_cnt_kind == 1u) || (s_cnt_kind == 3u)) { RESET_TIMER(TIMER_SHUTDOWN); Alert_Clear(ALERT_SHUTDOWN);}
   else if (s_cnt_kind == 2u) { RESET_TIMER(TIMER_PRESS_SOS);  Alert_Clear(ALERT_SOS_COUNTDOWN);}
   s_cnt_kind = 0u;
   s_cnt_final = 0u;
@@ -918,8 +1032,9 @@ static void Menu_CountdownTick(void)
 {
   if (s_cnt_kind == 0u) { return; }
 
-  uint8_t held = (s_cnt_kind == 1u)
-      ? (uint8_t)((READ_PIN_IN(BUTTON_3) == VECTOR_KEY_PRESSED_LEVEL) ? 1u : 0u)
+  /* Вид 3 (автовыключение-имитация) НЕ проверяет удержание: held = 1 всегда. */
+  uint8_t held = (s_cnt_kind == 3u) ? 1u : (s_cnt_kind == 1u)
+      ? (uint8_t)((READ_PIN_IN(BUTTON_2) == VECTOR_KEY_PRESSED_LEVEL) ? 1u : 0u)
       : (uint8_t)((READ_PIN_IN(BUTTON_1) == VECTOR_KEY_PRESSED_LEVEL) ? 1u : 0u);
   if (held == 0u)
   {
@@ -928,7 +1043,7 @@ static void Menu_CountdownTick(void)
     return;
   }
 
-  uint8_t expired = (s_cnt_kind == 1u) ? (uint8_t)TEST_TIMER(TIMER_SHUTDOWN)
+  uint8_t expired = ((s_cnt_kind == 1u) || (s_cnt_kind == 3u)) ? (uint8_t)TEST_TIMER(TIMER_SHUTDOWN)
                                        : (uint8_t)TEST_TIMER(TIMER_PRESS_SOS);
 
   /* финальный сценарий запущен - ждём, пока он отработает
@@ -936,7 +1051,7 @@ static void Menu_CountdownTick(void)
   if (s_cnt_final != 0u)
   {
     if (Alert_Busy() != 0u) { return; }    /* сценарий ещё играет - ждём */
-    if (s_cnt_kind == 1u)
+    if ((s_cnt_kind == 1u) || (s_cnt_kind == 3u))
     {
       RESET_TIMER(TIMER_SHUTDOWN);
       s_cnt_kind = 0u;
@@ -966,7 +1081,7 @@ static void Menu_CountdownTick(void)
   /* таймер истёк - гасим обычный статус и запускаем финальный
      сценарий (аналогично AlertSeq_PowerOn). Он отработает 600 мс и сам
      остановится; на следующем тике выполним действие.                        */
-  if (s_cnt_kind == 1u)
+  if ((s_cnt_kind == 1u) || (s_cnt_kind == 3u))
   {
     Alert_Clear(ALERT_SHUTDOWN);
   }
@@ -1034,7 +1149,7 @@ static void menu_navigate(void)
 		}
 	}
 
-	/* КВИТИРОВАНИЕ ЗЕЛЁНОЙ кнопкой (номер - ALERT_ACK_BUTTON, vector_config.h):
+	/* КВИТИРОВАНИЕ ЗЕЛЁНОЙ кнопкой (номер - ALERT_ACK_BUTTON, Alert_vector.h):
 	   короткое нажатие гасит ИНДИКАЦИЮ приоритетного статуса (Alert_vector), а
 	   сам СТАТУС и его таймеры остаются (требование автора п.2): неподвижность
 	   продолжит отсчёт и отправит инцидент, если сотрудник не двигается.
@@ -1143,48 +1258,56 @@ static void menu_navigate(void)
       /* Button1 SHORT - вход в пункт (приоритет Button1, стандартный паттерн
          Button_1_Menu): пункт списка -> экран. Пункт 3 «Журнал событий» -
          экран ещё не создан (автор), пока остаёмся на месте.            */
-		  if (g2 == (uint8_t)GEST_LONG){
-		 static const uint8_t item_screens[] = {
-		  (uint8_t)SCREEN_INFO_DEVICE,     /* 0 - Информация (Panel0) */
-		  (uint8_t)SCREEN_SETTING,         /* 1 - Настройки  (Panel1) */
-		  (uint8_t)SCREEN_CONNECT_DEVICE,  /* 2 - Контроль оборудования (Panel2) */
-		  (uint8_t)SCREEN_MENU,            /* 3 - Журнал событий (Panel3, экран - TODO) */
-		 };
-		 uint8_t item = menu_status.state_menu;
-		 if (item >= (uint8_t)(sizeof(item_screens) / sizeof(item_screens[0]))){
-		  item = 0u;
-		 }
-		 Menu_GoTo(item_screens[item]);
-		  }
-		  else if (menu_as_short(g2) == (uint8_t)GEST_SHORT){
-		 menu_status.state_menu = menu_step(menu_status.state_menu, 0u, MENU_ITEMS_COUNT, +1);
-		  }
-		  else if (menu_as_short(g3) == (uint8_t)GEST_SHORT){
-		 menu_status.state_menu = menu_step(menu_status.state_menu, 0u, MENU_ITEMS_COUNT, -1);
-		  }
-		  else if (g3 == (uint8_t)GEST_LONG){
-		   Menu_GoTo((uint8_t)SCREEN_MEASURE);
-		  }
-		  break;
+    	if (g2 == (uint8_t)GEST_LONG){
+    		static const uint8_t item_screens[] = {
+    				(uint8_t)SCREEN_INFO_DEVICE,     /* 0 - Информация (Panel0) */
+					(uint8_t)SCREEN_SETTING,         /* 1 - Настройки  (Panel1) */
+					(uint8_t)SCREEN_CONNECT_DEVICE,  /* 2 - Контроль оборудования (Panel2) */
+//					(uint8_t)SCREEN_MENU,            /* 3 - Журнал событий (Panel3) */
+    		};
+    		uint8_t item = menu_status.state_menu;
+    		if (item >= (uint8_t)(sizeof(item_screens) / sizeof(item_screens[0]))){
+    			item = 0u;
+    		}
+    		Menu_GoTo(item_screens[item]);
+#if (PASSWORD_ON == 1)
+    		if(item == 1){
+				if(setting_password_check(PASSWORD_SETTING_NUM) != PASSWORD_SETTING){// Настройка
+					setting_password_enter(PASSWORD_SETTING_NUM);
+				}
+			}
+#endif
+    	}
+    	else if (menu_as_short(g2) == (uint8_t)GEST_SHORT){
+    		menu_status.state_menu = menu_step(menu_status.state_menu, 0u, MENU_ITEMS_COUNT, +1);
+    	}
+    	else if (menu_as_short(g3) == (uint8_t)GEST_SHORT){
+    		menu_status.state_menu = menu_step(menu_status.state_menu, 0u, MENU_ITEMS_COUNT, -1);
+    	}
+    	else if (g3 == (uint8_t)GEST_LONG){
+    		Menu_GoTo((uint8_t)SCREEN_MEASURE);
+    	}
+    	break;
 
     /* Информация о приборе: Button2/3 SHORT - листать страницы
        (info_total_pages считает LCD_SubMenuInfo), Button3 (левая) LONG - назад
        в меню (жест-паттерн автора: LONG левой = «назад»).                 */
     case SCREEN_INFO_DEVICE:
     if (g3 == (uint8_t)GEST_LONG){
-   Menu_GoTo((uint8_t)SCREEN_MENU);
+    	Menu_GoTo((uint8_t)SCREEN_MENU);
     }
     else if (menu_as_short(g2) == (uint8_t)GEST_SHORT){
-   menu_status.state_submenu = menu_step(menu_status.state_submenu, 0u, MENU_INFO_PAGES, +1);
+    	menu_status.state_submenu = menu_step(menu_status.state_submenu, 0u, MENU_INFO_PAGES, +1);
     }
     else if (menu_as_short(g3) == (uint8_t)GEST_SHORT){
-   menu_status.state_submenu = menu_step(menu_status.state_submenu, 0u, MENU_INFO_PAGES, -1);
+    	menu_status.state_submenu = menu_step(menu_status.state_submenu, 0u, MENU_INFO_PAGES, -1);
     }
     break;
 
     /* Настройки: строки Panel1..3 (LCD_SubMenuSetting), Button3 (левая) LONG -
-       назад. Button2 (правая) LONG - вход в выбранный пункт:
-       0 - «Дата», 1 - «Время». */
+        назад. Button2 (правая) LONG - вход в выбранный пункт:
+        0 - «Дата», 1 - «Время», 2 - «Язык». Для входа в любые пункты настроек
+        требуется ввод пароля (SCREEN_SETTING_PASSWORD -> проверка -> SCREEN_SETTING). */
     case SCREEN_SETTING:
       if (g2 == (uint8_t)GEST_LONG){
         if (menu_status.state_submenu == 0u){
@@ -1214,7 +1337,7 @@ static void menu_navigate(void)
        без сохранения. Сохранение (setting_datetime_save) ставит dirty_data ->
        SaveConfig при возврате на главный экран. */
     case SCREEN_SETTING_DATE:
-      if (g1 == (uint8_t)GEST_SHORT){
+      if (menu_as_short(g1) == (uint8_t)GEST_SHORT){
         if (s_dt_rank == 9u){
           setting_datetime_save();
           Menu_GoTo((uint8_t)SCREEN_SETTING);
@@ -1240,7 +1363,7 @@ static void menu_navigate(void)
     /* Настройка ВРЕМЕНИ (LCD_Time): разряды 8..11, 12 - «Отмена» (Back),
        13 - Ok. Управление - как у даты. */
     case SCREEN_SETTING_TIME:
-      if (g1 == (uint8_t)GEST_SHORT){
+      if (menu_as_short(g1) == (uint8_t)GEST_SHORT){
         if (s_dt_rank == 13u){
           setting_datetime_save();
           Menu_GoTo((uint8_t)SCREEN_SETTING);
@@ -1269,7 +1392,7 @@ static void menu_navigate(void)
        Button3 (левая) LONG - назад без сохранения. Подтверждение
        (setting_language_save) пишет язык в конфиг и ставит dirty_data. */
     case SCREEN_SETTING_LANGUAGE:
-      if (g1 == (uint8_t)GEST_SHORT){
+      if (menu_as_short(g1) == (uint8_t)GEST_SHORT){
         if (s_lang_rank == 1u){
           setting_language_save();
           Menu_GoTo((uint8_t)SCREEN_SETTING);
@@ -1286,13 +1409,47 @@ static void menu_navigate(void)
         Menu_GoTo((uint8_t)SCREEN_SETTING);
       }
       else if (menu_as_short(g2) == (uint8_t)GEST_SHORT){
-        s_lang_rank = menu_step(s_lang_rank, 0u, 3u, +1);
+    	  s_lang_rank = menu_step(s_lang_rank, 0u, 3u, +1);
       }
       else if (menu_as_short(g3) == (uint8_t)GEST_SHORT){
-        s_lang_rank = menu_step(s_lang_rank, 0u, 3u, -1);
+    	  s_lang_rank = menu_step(s_lang_rank, 0u, 3u, -1);
       }
       break;
 
+    /* Ввод пароля (SCREEN_SETTING_PASSWORD): разряды 0..2 (мигают),
+        3 - «Подтвердить» (Ok), 4 - «Отмена» (Back).
+        Button1 SHORT - инкремент разряда либо нажать Ok/Back;
+        Button2/3 SHORT - переход по позициям (вниз/вверх);
+        Button3 (левая) LONG - назад в меню без ввода. */
+#if (PASSWORD_ON == 1)
+    case SCREEN_SETTING_PASSWORD:
+      if (menu_as_short(g1) == (uint8_t)GEST_SHORT){
+    	  if (s_pwd_rank == 3u){
+    		  Menu_GoTo((uint8_t)SCREEN_MENU);
+    		  if(menu_status.state_menu == 1){	// Настройка
+				  if (setting_password_check(PASSWORD_SETTING_NUM) == PASSWORD_SETTING){
+					  Menu_GoTo((uint8_t)SCREEN_SETTING);
+				  }
+    		  }
+    	  }
+    	  else if (s_pwd_rank == 4u){
+    		  Menu_GoTo((uint8_t)SCREEN_MENU);
+    	  }
+    	  else if(s_pwd_rank < 3){
+    		  setting_password_inc();
+    	  }
+      }
+      else if (g3 == (uint8_t)GEST_LONG){
+    	  Menu_GoTo((uint8_t)SCREEN_MENU);
+      }
+      else if (menu_as_short(g2) == (uint8_t)GEST_SHORT){
+    	  s_pwd_rank = menu_step(s_pwd_rank, 0u, 5u, +1);
+      }
+      else if (menu_as_short(g3) == (uint8_t)GEST_SHORT){
+    	  s_pwd_rank = menu_step(s_pwd_rank, 0u, 5u, -1);
+      }
+      break;
+#endif
     /* Контроль оборудования: 4 пункта (Газоанализатор/СИЗ/Браслет/Маяки),
        но Panel0 занята заголовком, поэтому на экране 3 строки (Panel1..3).
        Курсор 0..3; отображение (окно/последний пункт в первой строке) решает
@@ -1355,7 +1512,7 @@ static void menu_navigate(void)
     case SCREEN_CONNECT_DEVICE_MAC:
       /* Подтверждение/выход по Button1 SHORT - только для СИЗ и браслета; для
          ГА и маяков действие невозможно (окно для них и не открывается). */
-      if (g1 == (uint8_t)GEST_SHORT){
+      if (menu_as_short(g1) == (uint8_t)GEST_SHORT){
         if (menu_status.state_submenu == 0u){
           uint8_t mac[6];
           LCD_MacScan(mac);
@@ -1370,6 +1527,29 @@ static void menu_navigate(void)
       else if ((menu_as_short(g2) == (uint8_t)GEST_SHORT) ||
                (menu_as_short(g3) == (uint8_t)GEST_SHORT)){
         menu_status.state_submenu = (menu_status.state_submenu == 0u) ? 1u : 0u;
+      }
+      break;
+
+    /* Список текстовых сообщений сервера (чат, LCD_SubMenuChat): Button2/3
+       SHORT - листать страницы (lcd_sys.total_chat_pages), Button3 (левая)
+       LONG - назад на экран измерений. Статус ALERT_MESSAGE уже снят входом
+       (Menu_GoTo -> Alert_MessageMarkRead). */
+    case SCREEN_TEXT_MESSAGE:
+      if (g3 == (uint8_t)GEST_LONG){
+        Menu_GoTo((uint8_t)SCREEN_MEASURE);
+      }
+      else if (menu_as_short(g2) == (uint8_t)GEST_SHORT){
+        menu_status.state_submenu = menu_step(menu_status.state_submenu, 0u, MENU_CHAT_PAGES, +1);
+      }
+      else if (menu_as_short(g3) == (uint8_t)GEST_SHORT){
+        menu_status.state_submenu = menu_step(menu_status.state_submenu, 0u, MENU_CHAT_PAGES, -1);
+      }
+      break;
+
+    /* Голосовые сообщения - задел автора (экран-заглушка). Назад - LONG левой. */
+    case SCREEN_VOICE_MESSAGE:
+      if (g3 == (uint8_t)GEST_LONG){
+        Menu_GoTo((uint8_t)SCREEN_MEASURE);
       }
       break;
 
@@ -1400,6 +1580,12 @@ void Menu_Init(void)
   memset(&s_dt_tm, 0, sizeof(s_dt_tm));
   s_lang_sel                  = 0u;
   s_lang_rank                 = 0u;
+#if (PASSWORD_ON == 1)
+  s_pwd_set[0]                = 0u;
+  s_pwd_set[1]                = 0u;
+  s_pwd_rank                  = 0u;
+  s_pwd_num                   = 0u;
+#endif
   menu_status.dirty_data      = 0u;
   menu_status.last_gesture_ms = 0u;
   menu_status.screen_since_ms = VTICK_MS();
@@ -1424,6 +1610,50 @@ void Menu_Init(void)
 /* Цикл меню (вызывается из Vector_Run_Indication(), поток LVGL Task,
    по timer.flag_100ms - 100 мс): жесты -> навигация -> авто-возврат ->
    dirty_data -> отрисовка. НЕ блокируется.                                 */
+/* АВТОВЫКЛЮЧЕНИЕ по критическому заряду (порт Avis Critical_Battery_System):
+   в рабочем режиме (DEVICE_TURNED_ON) при живом бите CRITICAL_BATTERY
+   запускается окно TIMER_RTC_TURN_ON_BAT; по его истечении - обратный отсчёт
+   выключения (TIMER_SHUTDOWN) и экран SCREEN_COUNTDOWN_IMIT (имитация, БЕЗ
+   отмены кнопкой; s_cnt_kind = 3). Биты ставит Battery_System (main_vector.c,
+   Measure Task) - он работает и при выключенном приборе.
+   КОНТЕКСТ: поток LVGL Task (вызов из Menu_Run).                             */
+void Critical_Battery_System(void)
+{
+  if (sys_state.power == DEVICE_TURNED_OFF_PRE_INIT)
+  {
+    return;   /* до конца Pre_Init не работаем */
+  }
+
+  if ((TEST_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_CRITICAL_BATTERY) != 0u) &&
+      (sys_state.power == DEVICE_TURNED_ON))
+  {
+    if (TEST_TIMER_RTC(TIMER_RTC_TURN_ON_BAT))
+    {
+      RESET_TIMER_RTC(TIMER_RTC_TURN_ON_BAT);
+      RESET_TIMER_RTC(TIMER_RTC_LOW_BAT);
+      s_cnt_return = (uint8_t)SCREEN_MEASURE;
+      s_cnt_kind   = 3u;               /* ведёт Menu_CountdownTick (имитация) */
+      s_cnt_final  = 0u;
+      START_TIMER(TIMER_SHUTDOWN, (uint16_t)VECTOR_COUNTDOWN_SHUTDOWN_MS);
+      Alert_Set(ALERT_SHUTDOWN);
+      if (sys_state.power != DEVICE_TURNED_OFF)
+      {
+        Menu_GoTo((uint8_t)SCREEN_COUNTDOWN_IMIT);
+      }
+    }
+    else if ((s_cnt_kind == 0u) &&
+             (TEST_TIMER_RUN_RTC(TIMER_RTC_TURN_ON_BAT) == 0u) &&
+             (TEST_TIMER_RTC(TIMER_RTC_TURN_ON_BAT) == 0u))
+    {
+      START_TIMER_RTC(TIMER_RTC_TURN_ON_BAT, TIME_RTC_TURN_ON_BAT);
+    }
+  }
+  else
+  {
+    RESET_TIMER_RTC(TIMER_RTC_TURN_ON_BAT);
+  }
+}
+
 void Menu_Run(void)
 {
   decode_button(1u, &button1);
@@ -1434,6 +1664,9 @@ void Menu_Run(void)
      жестов, чтобы удержание Button1 3 с не «съедалось» экранной навигацией. */
   Button_Sos();
   Menu_CountdownTick();
+
+  /* Автовыключение по критическому заряду (Avis Critical_Battery_System). */
+  Critical_Battery_System();
 
   menu_navigate();
 
@@ -1506,6 +1739,15 @@ void Button_Run_Start(void)
 	Button_Run_Backlight();
 	/* Включение - удержание Button2 (вторая/правая кнопка), как и выключение. */
 	if(button2.button_count >= BUTTON_PRESS_LONG){
+		/* БЛОКИРОВКА ВКЛЮЧЕНИЯ при критическом заряде (Avis Button_Run_Start):
+		   прибор НЕ включаем; взводим TIMER_RTC_OFF_BAT_CRITICAL_LOW (показ
+		   заряда в DisplayChargeIndicationTurnOff), обнуляем счётчик и выходим.
+		   Заряд - live-значение Battery_System (Measure Task, читается и в OFF). */
+		if (TEST_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_CRITICAL_BATTERY)){
+			START_TIMER_RTC(TIMER_RTC_OFF_BAT_CRITICAL_LOW, TIME_RTC_OFF_BAT_CRITICAL_LOW);
+			button2.button_count = 0;
+			return;
+		}
 		//------------------------------------------------------------------------
 //		SET_ON(POWER_ON_MCU);
 #if CONFIG_DISPLAY
@@ -1601,6 +1843,61 @@ void Button_Run_Start(void)
    продуктовой кнопкой включения, PLAN этап 6). PRE_INIT сюда не попадает:
    LVGL Task (когда будет создан) ждёт завершения Vector_Run_Pre_Init
    (sys_state.power/cnt_pre_init) - как receiver в main_vector.c (PLAN п.60).     */
+/* Avis DisplayChargeIndicationTurnOff: экран заряда в ВЫКЛЮЧЕННОМ состоянии.
+   Ветки (как у Avis):
+     - CRITICAL_BATTERY && идёт TIMER_RTC_OFF_BAT_CRITICAL_LOW (взведён
+       Button_Run_Start при попытке включения): держим панель и рисуем экран
+       заставки с зарядом (мигает раз в секунду);
+     - BAT_CHARGE: идёт зарядка - то же;
+     - иначе: сброс таймера, гасим панель.
+   Порт Avis: пины питания (TurnOnPower/TurnOffPower) в Vector не заведены -
+   выключение ПРОГРАММНОЕ (LCD_DeInit); отдельные DisplayTimeCurrent/
+   DisplayChargeIndication не нужны - всю отрисовку делает Menu_Draw()
+   (LCD_Fill_Template + LCD_Battery). КОНТЕКСТ: поток LVGL Task
+   (Vector_Run_Indication, sys_state.power == DEVICE_TURNED_OFF).            */
+void DisplayChargeIndicationTurnOff(void)
+{
+#if (CONFIG_TYPE_LCD_TFT != 0)
+  /* Фаза мигания заряда (инверсия раз в секунду). */
+  if (TEST_TIMER_RTC(TIMER_RTC_DISP_FLASHING_CHARGE))
+  {
+    RESET_TIMER_RTC(TIMER_RTC_DISP_FLASHING_CHARGE);
+    START_TIMER_RTC(TIMER_RTC_DISP_FLASHING_CHARGE, TIME_RTC_DISP_FLASHING_CHARGE);
+    state_flashing_system = (uint8_t)!state_flashing_system;
+  }
+
+  if (TEST_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_CRITICAL_BATTERY) &&
+      TEST_TIMER_RUN_RTC(TIMER_RTC_OFF_BAT_CRITICAL_LOW))
+  {
+    /* Критический заряд: держим панель и показываем экран заряда
+       (состояние SCREEN_CHARGE_CRITICAL - рисует Menu_Draw). */
+    if (LCD_Get_flag_init() == 0u) { LCD_Init(); }
+    Menu_GoTo((uint8_t)SCREEN_CHARGE_CRITICAL);
+    Menu_Draw();
+  }
+  else if (TEST_STATUS_COMMON_BIT(ST_COMMON_BIT_BAT_CHARGE))
+  {
+    /* Идёт зарядка: то же (писк/вибро начала зарядки - задел, Avis 200 мс);
+       состояние SCREEN_CHARGE_ON - рисует Menu_Draw. */
+    if (LCD_Get_flag_init() == 0u) { LCD_Init(); }
+    RESET_TIMER(TIMER_CHARGE_SOUND_VIBRO);
+    Menu_GoTo((uint8_t)SCREEN_CHARGE_ON);
+    Menu_Draw();
+  }
+  else
+  {
+    if (TEST_TIMER_RTC(TIMER_RTC_OFF_BAT_CRITICAL_LOW))
+    {
+      RESET_TIMER_RTC(TIMER_RTC_OFF_BAT_CRITICAL_LOW);
+    }
+    if (LCD_Get_flag_init() != 0u) { LCD_DeInit(); }
+    /* Вернуть заставку, чтобы следующий показ заряда/включение начинались
+       с корректного перехода (Menu_GoTo дёшев: панель уже погашена). */
+    Menu_GoTo((uint8_t)SCREEN_START);
+  }
+#endif
+}
+
 void Vector_Run_Indication(void)
 {
   switch (sys_state.power)
@@ -1610,12 +1907,12 @@ void Vector_Run_Indication(void)
       Menu_Run();
       break;
     case DEVICE_TURNED_OFF:
-      /* TODO(автор): индикация заряда при выключенном приборе (Avis:
-         DisplayChargeIndicationTurnOff) и обработка кнопки включения.   */
+      DisplayChargeIndicationTurnOff();
+      /* индикация заряда при выключенном приборе DisplayChargeIndicationTurnOff и обработка кнопки включения.   */
     	Button_Run_Start();
       break;
     case DEVICE_TURNED_OFF_PRE_INIT:
-      /* старт: потоки ещё не допущены в рабочий режим (PLAN п.60) - сюда
+      /* старт: потоки ещё не допущены в рабочий режим - сюда
          вызов в норме не попадает, ветка - страховка.                     */
       break;
     default:

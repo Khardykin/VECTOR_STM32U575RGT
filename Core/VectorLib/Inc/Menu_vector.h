@@ -61,6 +61,7 @@ typedef enum
   SCREEN_MENU,             /* ui_ScreenMenu         - меню (скролл пунктов)   */
   //------------------------------------------------------------------------------
   SCREEN_SETTING,
+  SCREEN_SETTING_PASSWORD,      /* ввод пароля для входа в Настройки         */
   SCREEN_SETTING_DATE,          /* настройка даты (LCD_Data)                  */
   SCREEN_SETTING_TIME,          /* настройка времени (LCD_Time)               */
   SCREEN_SETTING_LANGUAGE,      /* выбор языка (LCD_Language)                 */
@@ -74,9 +75,28 @@ typedef enum
   //------------------------------------------------------------------------------
   SCREEN_COUNTDOWN_SHUTDOWN,  /* обратный отсчёт выключения (удержание) */
   SCREEN_COUNTDOWN_SOS,       /* обратный отсчёт SOS (удержание)        */
+  SCREEN_COUNTDOWN_IMIT,      /* обратный отсчёт АВТОВЫКЛЮЧЕНИЯ (имитация,
+                                 без проверки удержания кнопки; Avis:
+                                 STATE_SCREEN_COUNTDOWN_IMIT)            */
+  //------------------------------------------------------------------------------
+  SCREEN_CHARGE_CRITICAL,     /* заряд при ВЫКЛЮЧЕННОМ приборе: критический
+                                 заряд - панель заголовка без кнопок,
+                                 ui_LabelHeadEnter «Низкий заряд батареи»,
+                                 ui_LabelSetEnter - текущее значение заряда  */
+  SCREEN_CHARGE_ON,           /* заряд при ВЫКЛЮЧЕННОМ приборе: идёт зарядка -
+                                 ui_LabelHeadEnter «Зарядка», ui_LabelSetEnter -
+                                 текущее значение заряда                    */
 
   SCREEN_COUNT
 } screen_t;
+
+enum PASSWORD_OPTION
+{
+	PASSWORD_CONNECT_NUM = 0,
+	PASSWORD_CONNECT = 555,
+	PASSWORD_SETTING_NUM = 1,
+	PASSWORD_SETTING = 534,
+};
 
 /* Жесты кнопок (Avis: STATE_BUTTON_AVIS). */
 typedef enum
@@ -131,6 +151,8 @@ void Menu_Init(void);
    SaveConfig, вызов Menu_Draw(). КОНТЕКСТ: поток Measure Task, каждый
    проход (50 мс). НЕ блокируется.                                           */
 void Menu_Run(void);
+void Critical_Battery_System(void);   /* автовыключение по критическому заряду */
+void DisplayChargeIndicationTurnOff(void); /* экран заряда в OFF (Avis)       */
 
 void Button_Run_Backlight(void);
 

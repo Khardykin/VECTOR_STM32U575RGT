@@ -40,7 +40,7 @@
   ******************************************************************************
   */
 /* Инклуды проекта - В ОДНОМ МЕСТЕ (агрегатор main_vector.h): Alert_vector.h,
-   vector_config.h (ALERT_*), shared_types.h (Sns_Cfg_struct, Ble_telemetry,
+   Alert_vector.h (ALERT_*), vector_config.h (VECTOR_*), shared_types.h (Sns_Cfg_struct,
    Ble_telemetry.Connected_device, sensors_status, enum ST_COMMON_ERR, BAT_LIM_1/2),
    main.h (SET_ON/SET_OFF(ALARM_LED_1/2)), vector_tick.h, vector_log.h,
    vector_macros.h (Vibro_On/Off), audio_player.h (audio_beep/audio_play_now/
@@ -225,9 +225,9 @@ typedef struct
    экране и перехвата индикации (чем меньше id, тем важнее): угроза жизни (газ,
    эвакуация, неподвижность) -> комплект (нет ГА/СИЗ/браслета) -> прибор
    (критический разряд, ошибки модулей, низкий заряд) -> сообщение.
-   Тайминги - ALERT_*_MS из vector_config.h.
-   ack_button = 0 у «нет СИЗ/ГА/браслета» (требование автора п.3) и у ошибок
-   прибора/батареи (их индикация и так однократная - burst > 0).              */
+   Тайминги - ALERT_*_MS из Alert_vector.h.
+   ack_button = 0 у «нет СИЗ/ГА/браслета» (требование автора п.3). Ошибки
+   прибора/батареи - ПОВТОРЯЕМЫЕ с квитированием (burst = 0, ack_button = 1). */
 static const alert_desc_t s_desc[ALERT_ID_COUNT] =
 {
   /* ALERT_NONE - заглушка, не используется                                  */
@@ -316,37 +316,38 @@ static const alert_desc_t s_desc[ALERT_ID_COUNT] =
     .period_ms = ALERT_PERIOD_DEVICE_MS, .pause_ms = ALERT_PAUSE_DEVICE_MS,
     .voice = ALERT_SND_NONE, .hold_s = 0u },
 
-  /* Отказ сенсора ГА (бит 6 ST_GA_ERR любого канала) - однократная пачка,
-     как ошибки прибора; повторное срабатывание звучит снова.                */
+  /* Отказ сенсора ГА (бит 6 ST_GA_ERR любого канала) - ПОВТОРЯЕМАЯ ошибка с
+     квитированием: звучит, пока не подтвердят (burst = 0, ack_button = 1).  */
   [ALERT_GA_SENSOR_FAIL] = {
     .name = "Отказ сенсора ГА", .prio = ALERT_PRIO_ALARM, .ch = ALERT_CHMASK_ERROR,
-    .blink = 0u, .ack_button = 0u, .burst = ALERT_BURST_ERR,
+    .blink = 0u, .ack_button = 1u, .burst = 0u,
     .period_ms = ALERT_PERIOD_ERR_MS, .pause_ms = ALERT_PAUSE_ERR_MS,
     .voice = ALERT_SND_NONE, .hold_s = 0u },
 
-  /* Прибор: критический разряд, ошибки модулей, низкий заряд. Индикация
-     ОДНОКРАТНАЯ (burst > 0) - решение автора: «ошибки не снимаются, но свет,
-     звук и вибро не индицируют, остаются только записи на экране; при
-     повторном срабатывании любой из ошибок всё снова звучит и светит».       */
+  /* Прибор: критический разряд, ошибки модулей, низкий заряд.
+     Решение автора: ошибки модулей и низкий заряд - ПОВТОРЯЕМЫЕ с
+     квитированием (звучат, пока не подтвердят; статус остаётся на экране).
+     КРИТИЧЕСКИЙ разряд индикации НЕ имеет (ch = 0): только запись на экране +
+     блокировка включения / автовыключение (Critical_Battery_System).        */
   [ALERT_BATTERY_CRIT] = {
-    .name = "Крит. разряд батареи", .prio = ALERT_PRIO_ALARM, .ch = ALERT_CHMASK_ERROR,
-    .blink = 0u, .ack_button = 0u, .burst = ALERT_BURST_BATCRIT,
+    .name = "Крит. разряд батареи", .prio = ALERT_PRIO_ALARM, .ch = 0u,
+    .blink = 0u, .ack_button = 0u, .burst = 0u,
     .period_ms = ALERT_PERIOD_BATCRIT_MS, .pause_ms = ALERT_PAUSE_BATCRIT_MS,
     .voice = ALERT_SND_NONE, .hold_s = 0u },
   [ALERT_DEVICE_ERROR] = {
     .name = "Ошибка прибора", .prio = ALERT_PRIO_ALARM, .ch = ALERT_CHMASK_ERROR,
-    .blink = 0u, .ack_button = 0u, .burst = ALERT_BURST_ERR,
+    .blink = 0u, .ack_button = 1u, .burst = 0u,
     .period_ms = ALERT_PERIOD_ERR_MS, .pause_ms = ALERT_PAUSE_ERR_MS,
     .voice = ALERT_SND_NONE, .hold_s = 0u },
   [ALERT_BATTERY_LOW] = {
     .name = "Низкий заряд АКБ", .prio = ALERT_PRIO_ALARM, .ch = ALERT_CHMASK_ERROR,
-    .blink = 0u, .ack_button = 0u, .burst = ALERT_BURST_BATLOW,
+    .blink = 0u, .ack_button = 1u, .burst = 0u,
     .period_ms = ALERT_PERIOD_BATLOW_MS, .pause_ms = ALERT_PAUSE_BATLOW_MS,
     .voice = ALERT_SND_NONE, .hold_s = 0u },
 
   /* Текстовое сообщение сервера (сигнал сообщения)                           */
   [ALERT_MESSAGE] = {
-    .name = "Сообщение", .prio = ALERT_PRIO_UI, .ch = ALERT_CHMASK_MESSAGE,
+    .name = "Текстовое сообщение", .prio = ALERT_PRIO_UI, .ch = ALERT_CHMASK_MESSAGE,
     .blink = 0u, .ack_button = 1u, .burst = 0u,
     .period_ms = ALERT_PERIOD_MSG_MS, .pause_ms = ALERT_PAUSE_MSG_MS,
     .voice = ALERT_SND_MESSAGE, .hold_s = 0u },
@@ -432,15 +433,19 @@ static uint8_t  s_gas_src;
 /* Предыдущая маска ошибок прибора: по разнице видно ПОВТОРНОЕ срабатывание
    (новый бит) - именно оно снова запускает пачку индикации.                  */
 static uint32_t s_err_mask_prev;
-/* Состояние батареи с гистерезисом (иначе на границе порога статус дребезжал
-   бы и каждая «пилка» звучала заново).                                       */
-static uint8_t  s_bat_low;
-static uint8_t  s_bat_crit;
+/* Состояние батареи с гистерезисом: расчёт перенесён в Battery_System()
+   (main_vector.c, Measure Task) - статус батареи должен считаться и при
+   выключенном приборе, а Alert_Tick гейтится по power. */
 
 /* --- сообщение сервера ---------------------------------------------------- */
-static char     s_msg_text[ALERT_MSG_UTF8_LEN];  /* UTF-8 для LVGL           */
+static char     s_msg_text[ALERT_MSG_UTF8_LEN];  /* UTF-8 ПОСЛЕДНЕГО (очередь ошибок) */
 static uint8_t  s_msg_seq;                       /* MsgSeq последнего        */
 static uint8_t  s_msg_shown;                     /* идемпотентность повторов  */
+
+/* Кольцо текстовых сообщений сервера (несколько записей для окна чата). */
+static alert_msg_t s_msg_store[ALERT_MSG_STORE_COUNT];
+static uint8_t     s_msg_count = 0u;   /* записей сейчас (0..STORE_COUNT)      */
+static uint8_t     s_msg_next  = 0u;   /* индекс следующей записи (кольцо)     */
 
 /* Тактовик: делитель 100 мс -> 1 с.                                        */
 static uint8_t  s_tick_div;
@@ -807,7 +812,10 @@ static alert_id_t alert_top_indication(void)
 
   for (i = 1u; i < (uint8_t)ALERT_ID_COUNT; i++)
   {
-    if ((s_alert[i].status != 0u) && (s_alert[i].indication != 0u))
+    /* ch == 0 - беззвучный/бессветный статус (напр. ALERT_BATTERY_CRIT):
+       виден на экране, но НЕ оповещает - движок его не выбирает.            */
+    if ((s_alert[i].status != 0u) && (s_alert[i].indication != 0u) &&
+        (s_desc[i].ch != 0u))
     {
       return (alert_id_t)i;
     }
@@ -843,10 +851,25 @@ static void alert_indication_start(alert_id_t id)
     count      = (uint8_t)ALERT_REPEAT_FOREVER;  /* до Alert_Tick (стоп/смена) */
   }
 
+  /* Голос: настроен (ALERT_SND_*) И реально есть в образе -> играть клип до
+     конца (t_on_ms = ALERT_WAIT_END). Если клипа в образе нет - остаётся
+     BEEP (он уже в маске d->ch) с числовым периодом d->period_ms (прежний
+     ритм-фолбэк). Проверка индекса по audio_count() отсекает случай «голос
+     настроен, но клип ещё не упакован в образ». КОНТЕКСТ: Measure Task
+     (Alert_Tick); audio_image_ok()/audio_count() - чтение audio_status.      */
   if (d->voice != (uint16_t)ALERT_SND_NONE)
   {
-    ph.ch        = (uint8_t)(ph.ch | (uint8_t)ALERT_CH_SOUND);
-    ph.sound_idx = d->voice;
+    if ((audio_image_ok() != 0u) && (d->voice < audio_count()))
+    {
+      ph.ch        = (uint8_t)(ph.ch | (uint8_t)ALERT_CH_SOUND);
+      ph.sound_idx = d->voice;
+      ph.t_on_ms   = (uint16_t)ALERT_WAIT_END;   /* ждать конец клипа */
+    }
+    else
+    {
+      LOG_I(VLOG_M_SYS, "alert: voice %u not in image (count=%u) -> beep",
+            (uint32_t)d->voice, (uint32_t)audio_count());
+    }
   }
   /* Звук при неподвижности можно выключить настройкой (Alert_Flags).        */
   if (((id == (uint8_t)ALERT_IMMOBILITY) != 0) &&
@@ -872,6 +895,14 @@ static void alert_indication_start(alert_id_t id)
     ph.t_on_ms = (uint16_t)ALERT_WAIT_END;
     ph.repeats = (sound_test.repeats != 0u) ? sound_test.repeats : 1u;
     count      = (sound_test.loop != 0u) ? (uint8_t)ALERT_REPEAT_FOREVER : 1u;
+  }
+
+  /* Инвариант: ALERT_WAIT_END допустим только при наличии аудио-канала
+     (BEEP/SOUND) - иначе фаза без звука простояла бы 0xFFFF мс (вечное
+     включение LED/вибро). Страховка на будущие правки таблицы/веток.       */
+  if ((ph.ch & (uint8_t)(ALERT_CH_BEEP | ALERT_CH_SOUND)) == 0u)
+  {
+    ph.t_on_ms = d->period_ms;
   }
 
   s_ind_phase[slot]    = ph;
@@ -914,7 +945,7 @@ static void alert_indication_arbitrate(void)
         (top != ALERT_SOS_COUNTDOWN) &&
         (top != ALERT_SOUND_TEST))
     {
-      s_alert[top].indication = 0u;
+//      s_alert[top].indication = 0u;
       top = ALERT_NONE;
     }
   }
@@ -926,7 +957,7 @@ static void alert_indication_arbitrate(void)
        поднимаем свою индикацию снова, иначе статус активен, а звука/света нет.
        Однократные пачки (burst > 0) НЕ перезапускаем: они отработали штатно,
        повтор положен только по новому срабатыванию (см. syserr_tick/
-       battery_tick).                                                        */
+       Battery_System).                                                      */
     if ((top != ALERT_NONE) && (s_desc[top].burst == 0u) && (Alert_Busy() == 0u))
     {
       alert_indication_start(top);
@@ -1271,7 +1302,7 @@ static void gas_local_tick(void)
    (Alert_Tick, раз в секунду).                                              */
 static void status_bits_tick(void)
 {
-  /* биты -> реестр. Биты ST_COMMON_ERR - ИСТОЧНИК (их ставят battery_tick,
+  /* биты -> реестр. Биты ST_COMMON_ERR - ИСТОЧНИК (их ставит Battery_System,
      device_presence_tick, gas_local_tick, immob, Lora-мост, меню); здесь ОДНО
      место, где по битам ведётся реестр индикации. Реестр сам биты НЕ пишет.   */
   if (TEST_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_SOS)) { Alert_Set(ALERT_SOS); } else { Alert_Clear(ALERT_SOS); }
@@ -1394,7 +1425,7 @@ static uint8_t syserr_top_bit(uint32_t mask)
 }
 
 /* Ошибки модулей: ТЕМП / NB-IoT / BLE / GPS / GSM / LORA / LCD (биты батареи
-   обрабатывает battery_tick - у них свой статус и ритм).                    */
+   обрабатывает Battery_System (main_vector.c) - у них свой статус и ритм).  */
 static void syserr_tick(void)
 {
   uint32_t mask = (uint32_t)Sns_Cfg_struct.Config_common.StateErr & ALERT_SYSERR_MASK;
@@ -1424,67 +1455,10 @@ static void syserr_tick(void)
   }
 }
 
-/* Батарея: низкий (BAT_LIM_1) и критический (BAT_LIM_2) заряд.
-   Решение автора: считать ЗДЕСЬ по напряжению MAX17048
-   (sensors_status.battery_charge_volt) и порогам конфига - машина состояний
-   батареи Battery_System() в main_vector.c пока пустая weak-заглушка и
-   биты StateErr никто не взводил. Alert заодно ЗЕРКАЛИТ биты
-   CRITICAL_LOW_BATTERY / CRITICAL_BATTERY в Config_common.StateErr, чтобы их
-   видели экран (категория 1) и сервер, как остальные ошибки.
-   Гистерезис ALERT_BAT_HYST_MV: снятие - выше порога на 50 мВ, иначе на границе
-   статус дребезжал бы и каждая «пилка» звучала новой пачкой.
-   Во время зарядки (ST_COMMON_BIT_BAT_CHARGE) статусы не взводим: низкий заряд
-   на зарядке - штатная ситуация.                                            */
-static void battery_tick(void)
-{
-  uint16_t mv   = sensors_status.battery_charge_volt;
-  uint16_t lim1 = BAT_LIM_1;
-  uint16_t lim2 = BAT_LIM_2;
-  uint8_t  low;
-  uint8_t  crit;
-  uint8_t  charging = (uint8_t)((TEST_STATUS_COMMON_BIT(ST_COMMON_BIT_BAT_CHARGE) != 0u) ? 1u : 0u);
-
-  if ((mv == 0u) || (lim1 == 0u) || (lim2 == 0u) || (charging != 0u))
-  {
-    /* Нет данных (MAX17048 не ответил/не прочитан), нулевые пороги или идёт
-       зарядка - статусы снимаем, биты гасим.                                */
-    low  = 0u;
-    crit = 0u;
-  }
-  else
-  {
-    /* Сравнение в uint32_t: lim + гистерезис не переполняют uint16.         */
-    crit = (s_bat_crit != 0u)
-             ? (uint8_t)(((uint32_t)mv > ((uint32_t)lim2 + (uint32_t)ALERT_BAT_HYST_MV)) ? 0u : 1u)
-             : (uint8_t)((mv <= lim2) ? 1u : 0u);
-    low  = (s_bat_low != 0u)
-             ? (uint8_t)(((uint32_t)mv > ((uint32_t)lim1 + (uint32_t)ALERT_BAT_HYST_MV)) ? 0u : 1u)
-             : (uint8_t)((mv <= lim1) ? 1u : 0u);
-  }
-
-  /* Зеркалим биты StateErr (RMW общего поля из нескольких потоков - под
-     блокировкой конфига, как это делает Ble_Control_States_Update).         */
-  if ((low != s_bat_low) || (crit != s_bat_crit))
-  {
-    Sys_Cfg_Lock();
-    if (crit != 0u) { SET_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_CRITICAL_BATTERY); }
-    else            { CLEAR_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_CRITICAL_BATTERY); }
-    if (low  != 0u) { SET_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_CRITICAL_LOW_BATTERY); }
-    else            { CLEAR_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_CRITICAL_LOW_BATTERY); }
-    Sys_Cfg_Unlock();
-
-    LOG_W(VLOG_M_SYS, "alert: battery %u mV (lim1=%u lim2=%u) -> low=%u crit=%u",
-          (uint32_t)mv, (uint32_t)lim1, (uint32_t)lim2,
-          (uint32_t)low, (uint32_t)crit);
-  }
-  s_bat_low  = low;
-  s_bat_crit = crit;
-
-  /* Критический разряд важнее низкого (приоритет по alert_id_t), поэтому
-     низкий заряд взводим только если критического нет - иначе на экране и в
-     логе дубли.                                                              */
-  /* Биты батареи уже выставлены выше в блоке смены (low/crit) - дубль не нужен. */
-}
+/* Батарея (низкий/критический заряд) ПЕРЕНЕСЕНА в Battery_System()
+   (main_vector.c, Measure Task): статус батареи считается и при ВЫКЛЮЧЕННОМ
+   приборе, а Alert_Tick гейтится по power. Биты StateErr выставляет
+   Battery_System; здесь они только читаются (status_bits_tick).            */
 
 /* ============================================================================
  *                              СЛУЖЕБНЫЕ
@@ -1583,12 +1557,12 @@ void Alert_Init(void)
 
   s_gas_src       = 0u;
   s_err_mask_prev = 0u;
-  s_bat_low       = 0u;
-  s_bat_crit      = 0u;
 
   s_msg_text[0] = '\0';
   s_msg_seq     = 0u;
   s_msg_shown   = 0u;
+  s_msg_count   = 0u;
+  s_msg_next    = 0u;
   s_tick_div    = 0u;
 
   s_ind_owner = (uint8_t)ALERT_NONE;
@@ -1677,9 +1651,9 @@ uint8_t Alert_AckButton(void)
   s_alert[top].indication = 0u;
   s_alert[top].ack_ms     = VTICK_MS();
   LOG_I(VLOG_M_SYS, "alert: ACK by button [%s] (status stays)", s_desc[top].name);
-    /* Сообщение - одноразовый статус без hold: квитирование снимает и статус. */
-  if (top == ALERT_MESSAGE) { Alert_Clear(ALERT_MESSAGE); }
-return (uint8_t)top;
+  /* Текстовое сообщение кнопкой НЕ снимается: его сбрасывает ТОЛЬКО вход в чат
+     (Alert_MessageMarkRead) - требование автора. Кнопка глушит лишь индикацию. */
+  return (uint8_t)top;
 }
 
 /* Нажатие ЛЮБОЙ кнопки во время звукового оповещения: заглушить звук и не
@@ -1711,6 +1685,33 @@ void Alert_GasAlarm(uint16_t source_tracker_id)
   alert_rearm_indication(ALERT_GAS_ALARM);   /* статус уже был - звучим снова */
   LOG_W(VLOG_M_SYS, "alert: GAS ALARM (source tracker ID=%u)",
         (uint32_t)source_tracker_id);
+}
+
+/* Положить сообщение сервера в кольцо (при переполнении вытесняется САМОЕ
+   СТАРОЕ). Текст уже UTF-8 (после cp1251_to_unicode/utf8_put). Запись под
+   TX_DISABLE - согласована со снимком Alert_MessageSnapshot (тоже TX_DISABLE),
+   который читает кольцо из потока LVGL Task. КОНТЕКСТ: Measure Task (Alert_Tick
+   зовёт Alert_LoraMessage).                                                  */
+static void msg_store_push(const char *utf8, uint8_t seq)
+{
+  alert_msg_t *m;
+  size_t len;
+  TX_INTERRUPT_SAVE_AREA;
+
+  if (utf8 == NULL) { return; }
+
+  len = strlen(utf8);
+  if (len > (size_t)(ALERT_MSG_UTF8_LEN - 1u)) { len = (size_t)(ALERT_MSG_UTF8_LEN - 1u); }
+
+  TX_DISABLE;
+  m = &s_msg_store[s_msg_next];
+  m->time = (uint32_t)Sns_Cfg_struct.Working_data.working_hours;
+  m->seq  = seq;
+  memcpy(m->text, utf8, len);
+  m->text[len] = '\0';
+  s_msg_next = (uint8_t)((s_msg_next + 1u) % ALERT_MSG_STORE_COUNT);
+  if (s_msg_count < (uint8_t)ALERT_MSG_STORE_COUNT) { s_msg_count++; }
+  TX_RESTORE;
 }
 
 /* Текстовое сообщение сервера (блок Message, LoRa v4 п.7.1). Возврат: id
@@ -1749,7 +1750,7 @@ uint8_t Alert_LoraMessage(const uint8_t *text_cp1251, uint8_t len, uint8_t seq)
 
   /* Классификация текста: «ОСТОРОЖНО! ГАЗ!» -> газовая тревога (с ID
      трекера-источника), «ВСЕМ НА ВЫХОД» -> эвакуация, прочее -> сигнал
-     сообщения. Маркеры - ALERT_MSG_MARK_* (vector_config.h).                */
+     сообщения. Маркеры - ALERT_MSG_MARK_* (Alert_vector.h).                  */
   if (msg_contains(text_cp1251, len, ALERT_MSG_MARK_GAS) != 0u)
   {
     /* Источник - сервер: локальный сброс порогов Avis такую тревогу не гасит,
@@ -1777,6 +1778,7 @@ uint8_t Alert_LoraMessage(const uint8_t *text_cp1251, uint8_t len, uint8_t seq)
   s_alert[ALERT_MESSAGE].param = seq;
   Alert_Set(ALERT_MESSAGE);
   alert_rearm_indication(ALERT_MESSAGE);
+  msg_store_push(s_msg_text, seq);   /* кольцо: несколько записей для окна чата */
   return (uint8_t)ALERT_MESSAGE;
 }
 
@@ -1847,6 +1849,59 @@ const char *Alert_ParamText(alert_id_t id)
 const char *Alert_MessageText(void)
 {
   return s_msg_text;
+}
+
+/* Число записей в кольце сообщений (экран чата/диагностика). */
+uint8_t Alert_MessageCount(void)
+{
+  return s_msg_count;
+}
+
+/* Снимок кольца для экрана: копия до max записей «старое -> новое» под
+   TX_DISABLE (согласовано с msg_store_push). Возврат - сколько скопировано.
+   КОНТЕКСТ: поток LVGL Task (LCD_SubMenuChat).                               */
+uint8_t Alert_MessageSnapshot(alert_msg_t *out, uint8_t max)
+{
+  uint8_t n;
+  uint8_t i;
+  TX_INTERRUPT_SAVE_AREA;
+
+  if ((out == NULL) || (max == 0u)) { return 0u; }
+
+  TX_DISABLE;
+  n = (s_msg_count < max) ? s_msg_count : max;
+  for (i = 0u; i < n; i++)
+  {
+    /* старые -> новые: от (s_msg_next - s_msg_count) по кольцу            */
+    uint8_t idx = (uint8_t)((s_msg_next + (uint8_t)ALERT_MSG_STORE_COUNT - s_msg_count + i) %
+                            (uint8_t)ALERT_MSG_STORE_COUNT);
+    out[i] = s_msg_store[idx];
+  }
+  TX_RESTORE;
+  return n;
+}
+
+/* Вход в чат: снять статус ALERT_MESSAGE (гасит индикацию и запись в очереди
+   ошибок) и пометить LoRa на отправку MsgAck - «сообщение прочитано»
+   (требование автора: сброс только при входе в чат). Сами записи кольца НЕ
+   трогаем - они остаются видимыми на экране. КОНТЕКСТ: поток LVGL Task.      */
+void Alert_MessageMarkRead(void)
+{
+  Alert_Clear(ALERT_MESSAGE);
+#if CONFIG_LORA
+  Lora_SetMessageRead();
+#endif
+  LOG_I(VLOG_M_SYS, "alert: MESSAGE read (chat entered), %u stored", (uint32_t)s_msg_count);
+}
+
+/* Очистить кольцо сообщений (подтверждение прочтения). КОНТЕКСТ: любой поток. */
+void Alert_MessageClear(void)
+{
+  TX_INTERRUPT_SAVE_AREA;
+  TX_DISABLE;
+  s_msg_count = 0u;
+  s_msg_next  = 0u;
+  TX_RESTORE;
 }
 
 uint8_t Alert_AnyActive(void)
@@ -2003,7 +2058,9 @@ void Alert_Tick(void)
 #endif
 
     syserr_tick();             /* ошибки модулей (ST_COMMON_ERR)            */
-    battery_tick();            /* низкий/критический заряд по напряжению    */
+    /* Батарея: биты низкого/критического заряда выставляет Battery_System()
+       (main_vector.c, Measure Task) - она работает и при выключенном приборе,
+       а Alert_Tick гейтится по power. Здесь биты только читаются (ниже).    */
     status_bits_tick();        /* биты StateErr <-> реестр (единое место)   */
 
 #if CONFIG_LIS3DH

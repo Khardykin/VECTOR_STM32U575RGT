@@ -197,6 +197,11 @@ extern volatile uint8_t state_screen;
    секунд показывает вместо текущей страницы ошибку (и обратно). Таймер -
    TIMER_RTC_DISP_FLASHING_ERR («Таймер переключения ошибок на экране»).   */
 #define TIME_RTC_DISP_FLASHING_ERR	(3u)
+/* Батарея (Avis): окно до АВТОВЫКЛЮЧЕНИЯ при критическом заряде
+   (TIMER_RTC_TURN_ON_BAT) и время показа заряда в ВЫКЛЮЧЕННОМ состоянии до
+   отпускания кнопки (TIMER_RTC_OFF_BAT_CRITICAL_LOW). */
+#define TIME_RTC_TURN_ON_BAT			(60u)	/* 1 мин до автовыключения     */
+#define TIME_RTC_OFF_BAT_CRITICAL_LOW	(6u)	/* 6 с: показ заряда в OFF     */
 //--------------------------------------------------------------------------------------------------------------
 /* Пороги сигнализации батареи, мВ (Li-ion) - заводские значения DefaultConfig(). */
 #define BAT_MAX_DEF				(4200u)

@@ -850,6 +850,19 @@ void Lora_MessageDisplayed(void)
     lora_message_new = 0;
 }
 
+/* Подтверждение ПРОЧТЕНИЯ текстового сообщения (MsgAck, бит 12 контейнера):
+   ставит пометку - при следующем аплинке LoRa отправит MsgAck с номером
+   прочитанного сообщения. Вызывается из слоя индикации при ВХОДЕ в чат
+   (Alert_MessageMarkRead). До этого вызова MsgAck НЕ отправляется.          */
+void Lora_SetMessageRead(void)
+{
+    if (!lora_message_received_once) {
+        return;                     /* сообщений не было - подтверждать нечего */
+    }
+    lora.msg_seq         = lora_message_seq;
+    lora.msg_ack_pending = 1;
+}
+
 uint8_t Lora_GetMessage(uint8_t **text, uint8_t *len, uint8_t *seq)
 {
     if ((text == NULL) || (len == NULL) || (seq == NULL)) {
@@ -1468,7 +1481,10 @@ static void Lora_HandleMessage(uint8_t seq, uint8_t len, const uint8_t *text)
         lora_message_received_once = 1;
     }
 
-    lora.msg_ack_pending = 1;
+    /* MsgAck НЕ отправляем сразу: подтверждение доставки откладывается до
+       ПРОЧТЕНИЯ сообщения в окне чата (Lora_SetMessageRead) - требование
+       автора. Пока не прочитано, сервер считает сообщение недоставленным и
+       повторяет его (та же MsgSeq не перезаписывается - идемпотентность).    */
 
     if (LORA_TEST_FLAG(LORA_FLAG_START)) {
         START_TIMER_RTC(TIMER_RTC_LORA_DATA_SET, 5);
