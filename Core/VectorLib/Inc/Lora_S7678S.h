@@ -530,6 +530,11 @@ extern uint8_t  Lora_IsTimeValid(void);
 extern uint8_t  Lora_MessageIsNew(void);
 extern void     Lora_MessageDisplayed(void);
 extern uint8_t  Lora_GetMessage(uint8_t **text, uint8_t *len, uint8_t *seq);
+/* Подтверждение ПРОЧТЕНИЯ текстового сообщения (MsgAck, бит 12 контейнера):
+   вызвать при входе в чат - LoRa отправит MsgAck с номером прочитанного
+   сообщения в следующем аплинке. До этого вызова MsgAck НЕ отправляется
+   (сервер считает сообщение недоставленным). */
+extern void     Lora_SetMessageRead(void);
 
 // Motion
 extern void     Lora_SetMotionState(uint8_t posture, uint8_t inactive, uint8_t activity);

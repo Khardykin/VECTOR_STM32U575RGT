@@ -114,7 +114,7 @@ void Uart_SetBaudrate(UART_HandleTypeDef *huart, uint32_t baud);
 
 #define USART_COM			(huart5)
 #define USART_DEBUG			(huart3)
-//#define USART_BLE			(huart3)
+#define USART_BLE			(huart3)
 #define USART_RF			(huart4)
 
 
@@ -149,6 +149,10 @@ void Error_Handler(void);
 #define USART2_RX_LTE_GPIO_Port GPIOA
 #define CS_FLASH_Pin GPIO_PIN_4
 #define CS_FLASH_GPIO_Port GPIOA
+#define USART3_TX_BLE_Pin GPIO_PIN_4
+#define USART3_TX_BLE_GPIO_Port GPIOC
+#define USART3_RX_BLE_Pin GPIO_PIN_5
+#define USART3_RX_BLE_GPIO_Port GPIOC
 #define STATE_LED_Pin GPIO_PIN_0
 #define STATE_LED_GPIO_Port GPIOB
 #define BUTTON_3_Pin GPIO_PIN_1
@@ -178,8 +182,6 @@ void Error_Handler(void);
 #define ALARM_LED_2_GPIO_Port GPIOA
 #define VIBRO_Pin GPIO_PIN_15
 #define VIBRO_GPIO_Port GPIOA
-#define USART3_TX_RX_COM_Pin GPIO_PIN_10
-#define USART3_TX_RX_COM_GPIO_Port GPIOC
 #define ACCEL_INT_Pin GPIO_PIN_11
 #define ACCEL_INT_GPIO_Port GPIOC
 #define ACCEL_INT_EXTI_IRQn EXTI11_IRQn

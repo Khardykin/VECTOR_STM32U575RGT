@@ -16,6 +16,41 @@
 //===========================================================================================================================
 #define BUF_SIZE ((TFT_WIDTH * TFT_HEIGHT / 4))
 #define MAX_ERROR_QUEUE 20
+#define ERRORS_PER_PAGE 4   /* сколько ошибок показываем одновременно (каждая с новой строки) */
+
+/* --- Размеры/константы экранов индикации (перенесены из TFT_indicator.c,
+   чтобы структуры заголовка и код ссылались на ОДНИ значения) --- */
+#define INFO_LINE_HEIGHT            (17)
+#define MENU_LINE_HEIGHT            (36)   /* проектная высота строки меню, ui_ScreenMenu.c */
+/* Экран «Сообщения» (чат, LCD_SubMenuChat): оценка числа строк и ширина label.
+   Шрифт number14, панель 308 px -> ~CHAT_CHARS_PER_LINE символов в строке;
+   строк на странице - CHAT_MAX_LINES (сообщения НЕ разрываются между
+   страницами - показываем ЦЕЛОКОМ). CHAT_LABEL_WIDTH - ширина ui_LabelLeft0
+   с учётом отступов панели. */
+#define CHAT_CHARS_PER_LINE         (38u)
+#define CHAT_MAX_LINES              (7u)
+/* Высота Panel0 экрана чата - СРАЗУ МАКСИМУМ (CHAT_MAX_LINES строк), не зависит
+   от числа сообщений: фон панели стабилен, даже когда сообщений нет. */
+#define CHAT_PANEL_HEIGHT           (((int32_t)CHAT_MAX_LINES * INFO_LINE_HEIGHT) + 25)
+#define CHAT_LABEL_WIDTH            (300)
+#define LCD_BATTERY_CHARGE_HOLD_MS  (1500u)
+#define MEAS_VALUE_SZ               (16u)
+#define MEAS_NAME_SZ                (192u)  /* вмещает страницу ошибок (ERRORS_PER_PAGE строк) */
+#define MEAS_UNITS_SZ               (24u)
+#define MEAS_NO_DATA                "--"
+
+/* Панель экрана измерений (LCD_Measure/meas_layout): высота, ширины и X. */
+#define MEAS_PANEL_H         (144)
+#define MEAS_PANEL_W_HALF    (152)
+#define MEAS_PANEL_W_FULL    (311)
+#define MEAS_PANEL_X_LEFT    (-79)
+#define MEAS_PANEL_X_RIGHT   (80)
+#define MEAS_PANEL_X_FULL    (0)
+
+/* Индексы величин для info_fmt_env() - порядок как в env_labels: T, H, P. */
+#define INFO_ENV_TEMP               (0u)
+#define INFO_ENV_HUM                (1u)
+#define INFO_ENV_PRESS              (2u)
 //===========================================================================================================================
 #define SET_MIRAX(c)      ui_next_state.mirax   = !c
 
@@ -96,7 +131,7 @@ typedef struct {
 /* Структуризация глобального контекста индикации */
 typedef struct {
     error_queue_item_t queue[MAX_ERROR_QUEUE];
-    char current_text[40];
+    char current_text[192];   /* страница до ERRORS_PER_PAGE ошибок, каждая с новой строки */
     uint8_t count;
     uint8_t display_index;
     uint32_t last_hash;
@@ -117,6 +152,9 @@ typedef struct {
     uint8_t total_setting_rows;  /* пунктов в меню настроек (LCD_SubMenuSetting);
                                     предел курсора state_submenu в menu_navigate -
                                     аналог total_info_pages/total_device_rows */
+    uint8_t total_chat_pages;    /* страниц списка сообщений сервера (чат,
+                                    LCD_SubMenuChat): предел листания
+                                    state_submenu в menu_navigate */
 } lcd_system_state_t;
 
 typedef struct {
@@ -148,6 +186,12 @@ extern void LCD_RadioIcon(void);
 extern void LCD_Menu(uint8_t num);
 extern void LCD_SubMenu_Single(uint8_t num, uint16_t roller);
 extern void LCD_SubMenuInfo(SNS_CFG *pSnsCfg, uint8_t num);
+/* Экран «Сообщения» (чат, SCREEN_TEXT_MESSAGE): список текстовых сообщений
+   сервера - время слева, текст справа (как INFO). num - страница (state_submenu);
+   число страниц публикует в lcd_sys.total_chat_pages. */
+extern void LCD_SubMenuChat(SNS_CFG *pSnsCfg, uint8_t num);
+/* Экран голосовых сообщений (SCREEN_VOICE_MESSAGE) - задел автора (заглушка). */
+extern void LCD_SubMenuVoice(uint8_t num);
 extern void LCD_SubMenuSetting(SNS_CFG *pSnsCfg, uint8_t num);
 extern void LCD_SubMenuConnect(SNS_CFG *pSnsCfg, uint8_t num);
 /* Список устройств выбранного типа (SCREEN_CONNECT_DEVICE_LIST): dev - тип
@@ -165,11 +209,19 @@ extern void LCD_MacStore(uint8_t dev, uint8_t idx, const uint8_t mac[6]);
 /* Окно выбора языка (SCREEN_SETTING_LANGUAGE): lang - RUS/EN, rank - 0 поле
    языка, 1 «Сохранить» (Ok), 2 «Отмена» (Back); выбранная позиция подсвечена. */
 extern void LCD_Language(uint8_t lang, uint8_t rank);
+/* Окно ввода пароля (SCREEN_SETTING_PASSWORD): value - набранное число (3
+    разряда), rank - 0..2 разряды числа, 3 «Подтвердить» (Ok), 4 «Отмена»
+    (Back); разряд мигает по фазе state_flashing. */
+extern void LCD_Password(uint16_t value, uint8_t rank, uint8_t state_flashing);
 
 //===========================================================================================================================
 extern void LCD_Measure(uint8_t panel, uint8_t mode, const char *value, const char *name, const char *units);
 extern void LCD_MeasureScreen(uint8_t num);
 extern void LCD_Battery(uint16_t precent, uint16_t state_flashing);
+/* Индикация заряда при выключенном приборе (DisplayChargeIndicationTurnOff):
+   панель заголовка БЕЗ кнопок. critical != 0 - «Низкий заряд батареи»;
+   иначе - заголовок «Зарядка» + значение заряда (percent, "NN%"). */
+extern void LCD_ChargeIndication(uint8_t critical, uint16_t percent);
 
 //===========================================================================================================================
 /* Синхронизированные сигнатуры функций ввода */

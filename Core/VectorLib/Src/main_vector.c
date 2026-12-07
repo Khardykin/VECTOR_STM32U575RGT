@@ -860,6 +860,12 @@ void Vector_Run_Pre_Init(void)
   SET_STATUS_COMMON_BIT(ST_COMMON_BIT_TURN_ON_GSM);
 #endif
 
+  /* Датчики I2C1 (BME280/LIS3DH/MAX17048) - на СТАРТЕ, до гейта power:
+     монитор батареи (Battery_System) должен читать заряд и в выключенном
+     приборе (блокировка включения при критическом заряде). Раньше sensors_init
+     звался только при включении (Button_Run_Start).                        */
+  sensors_init();
+
 #if CONFIG_DISPLAY
   /* Основа меню: машина экранов + декодер жестов кнопок. Экраны/статусы
      определит автор - каркас уже считает кнопки и ходит по screen_t.        */
@@ -1077,6 +1083,89 @@ void Vector_RunFlashMemory(void)
 #endif
 }
 
+/* ============================================================================
+ *  МОНИТОР БАТАРЕИ (Measure Task, работает и при ВЫКЛЮЧЕННОМ приборе)
+ *  Читает MAX17048 (I2C1 - владелец Measure Task) и ведёт биты низкого
+ *  (BAT_LIM_1) и критического (BAT_LIM_2) заряда в Config_common.StateErr.
+ *  Вызывается из Vector_Options_System() - ВНЕ гейта power, поэтому статус
+ *  батареи актуален ВСЕГДА ("в прямом эфире"; ничего не сохраняем: после
+ *  сброса StateErr в Menu_TurnOff биты восстановятся в пределах секунды).
+ *  Гистерезис ALERT_BAT_HYST_MV - снятие выше порога на 50 мВ, иначе на
+ *  границе статус дребезжал бы. Во время зарядки (ST_COMMON_BIT_BAT_CHARGE)
+ *  биты не взводим: низкий заряд на зарядке - штатная ситуация.
+ *  КОНТЕКСТ: поток Measure Task.                                            */
+static uint8_t s_bat_low;
+static uint8_t s_bat_crit;
+
+void Battery_System(void)
+{
+#if CONFIG_MAX17048
+  uint16_t mv;
+  uint16_t lim1 = BAT_LIM_1;
+  uint16_t lim2 = BAT_LIM_2;
+  uint8_t  low;
+  uint8_t  crit;
+  uint8_t  charging = (uint8_t)((TEST_STATUS_COMMON_BIT(ST_COMMON_BIT_BAT_CHARGE) != 0u) ? 1u : 0u);
+
+  /* Чтение топливного счётчика (I2C1). SENSORS_OK_MAX17048 ставит
+     sensors_init() при старте (Vector_Run_Pre_Init) - монитор работает и в
+     выключенном приборе.                                                   */
+  if ((sensors_status.Sensors_ok & SENSORS_OK_MAX17048) != 0u)
+  {
+    sensors_status.battery_charge_percent = (uint16_t)max17048_cellPercent();
+    sensors_status.battery_charge_volt    = (uint16_t)(max17048_cellVoltage());
+    sensors_status.cnt_battery_reads++;
+  }
+  mv = sensors_status.battery_charge_volt;
+
+  if ((mv == 0u) || (lim1 == 0u) || (lim2 == 0u) || (charging != 0u))
+  {
+    /* Нет данных (MAX17048 не ответил), нулевые пороги или идёт зарядка.    */
+    low  = 0u;
+    crit = 0u;
+  }
+  else
+  {
+    /* Сравнение в uint32_t: lim + гистерезис не переполняют uint16.        */
+    crit = (s_bat_crit != 0u)
+             ? (uint8_t)(((uint32_t)mv > ((uint32_t)lim2 + (uint32_t)ALERT_BAT_HYST_MV)) ? 0u : 1u)
+             : (uint8_t)((mv <= lim2) ? 1u : 0u);
+    low  = (s_bat_low != 0u)
+             ? (uint8_t)(((uint32_t)mv > ((uint32_t)lim1 + (uint32_t)ALERT_BAT_HYST_MV)) ? 0u : 1u)
+             : (uint8_t)((mv <= lim1) ? 1u : 0u);
+  }
+
+  if ((low != s_bat_low) || (crit != s_bat_crit))
+  {
+    LOG_W(VLOG_M_SYS, "battery: %u mV (lim1=%u lim2=%u) -> low=%u crit=%u",
+          (uint32_t)mv, (uint32_t)lim1, (uint32_t)lim2,
+          (uint32_t)low, (uint32_t)crit);
+  }
+  s_bat_low  = low;
+  s_bat_crit = crit;
+
+  /* Отражение в StateErr ИДЕМПОТЕНТНО (не только по переходу): Menu_TurnOff
+     обнуляет StateErr, живой монитор восстановит бит в пределах секунды.
+     RMW общего поля из нескольких потоков - под Sys_Cfg_Lock.
+     CONFIG_BATTERY: ведение статусов критического/низкого заряда включается
+     конфигурацией. При CONFIG_BATTERY == 0 выставление битов НЕ входит в
+     сборку - вместо этого оба бита гасятся (монитор заряда их не ведёт).   */
+#if CONFIG_BATTERY
+  Sys_Cfg_Lock();
+  if (crit != 0u) { SET_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_CRITICAL_BATTERY); }
+  else            { CLEAR_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_CRITICAL_BATTERY); }
+  if (low  != 0u) { SET_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_CRITICAL_LOW_BATTERY); }
+  else            { CLEAR_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_CRITICAL_LOW_BATTERY); }
+  Sys_Cfg_Unlock();
+#else
+  Sys_Cfg_Lock();
+  CLEAR_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_CRITICAL_BATTERY);
+  CLEAR_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_CRITICAL_LOW_BATTERY);
+  Sys_Cfg_Unlock();
+#endif
+#endif
+}
+
 /* Сервисные действия: вызываются из потока измерений каждый проход (50 мс).
    Аналог Vector_Options_System(). КОНТЕКСТ: поток measure_task (перенесено из
    receiver_task решением автора).                                            */
@@ -1124,6 +1213,7 @@ void Vector_Options_System(void)
 	   через (void), а при слинковке с 0x08000000 пытался бы стирать сам себя. */
 	if(timer.flag_start_work_bat_sys){
 		timer.flag_start_work_bat_sys = 0;
+		Battery_System();   /* монитор батареи: работает и при OFF (вне гейта power) */
 		if(RTC_ReadTime() != Sns_Cfg_struct.Working_data.working_hours){
 			RTC_WriteTime(Sns_Cfg_struct.Working_data.working_hours);
 		}
@@ -1557,14 +1647,8 @@ void sensors_read(void)
   }
 #endif
 
-#if CONFIG_MAX17048
-  if ((sensors_status.Sensors_ok & SENSORS_OK_MAX17048) != 0u)
-  {
-    sensors_status.battery_charge_percent = (uint16_t)max17048_cellPercent();
-    sensors_status.battery_charge_volt    = (uint16_t)(max17048_cellVoltage());
-    sensors_status.cnt_battery_reads++;
-  }
-#endif
+  /* Батарея (MAX17048) читается в Battery_System() (Vector_Options_System):
+     он работает и при выключенном приборе, поэтому вынесен из sensors_read. */
 
   sensors_status.last_read_ms = VTICK_MS();
   sensors_status.cnt_read_ms  = VTICK_ELAPSED_MS(t0);

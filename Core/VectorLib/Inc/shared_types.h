@@ -197,6 +197,11 @@ extern volatile uint8_t state_screen;
    секунд показывает вместо текущей страницы ошибку (и обратно). Таймер -
    TIMER_RTC_DISP_FLASHING_ERR («Таймер переключения ошибок на экране»).   */
 #define TIME_RTC_DISP_FLASHING_ERR	(3u)
+/* Батарея (Avis): окно до АВТОВЫКЛЮЧЕНИЯ при критическом заряде
+   (TIMER_RTC_TURN_ON_BAT) и время показа заряда в ВЫКЛЮЧЕННОМ состоянии до
+   отпускания кнопки (TIMER_RTC_OFF_BAT_CRITICAL_LOW). */
+#define TIME_RTC_TURN_ON_BAT			(60u)	/* 1 мин до автовыключения     */
+#define TIME_RTC_OFF_BAT_CRITICAL_LOW	(6u)	/* 6 с: показ заряда в OFF     */
 //--------------------------------------------------------------------------------------------------------------
 /* Пороги сигнализации батареи, мВ (Li-ion) - заводские значения DefaultConfig(). */
 #define BAT_MAX_DEF				(4200u)
@@ -308,7 +313,8 @@ extern uint16_t calculating_the_discreteness(uint16_t device_setting, uint16_t s
    поэтому типы/экземпляр живут ЗДЕСЬ, вне обоих CONFIG. Экземпляр -
    main_vector.c. Свежесть: потребитель сравнивает *_ms (GetTick, мс) с
    BLE_TELEMETRY_TTL_MS. Протокол BLE - docs/Mirax-Ble-protocol-v1.md.       */
-#define BLE_BEACONS_MAX		(16u)	// маяков в хранителе (ограничение блока LoRa)
+#define BLE_BEACONS_MAX		(16u)
+#define SNS_BLE_NID_MAX		(2u)	// число namespace-фильтров маяков (AT+NID)	// маяков в хранителе (ограничение блока LoRa)
 #define BLE_PPE_MAX			(8u)	// единиц СИЗ (LoRa v4: PresenceMask 8 бит)
 #define BLE_TELEMETRY_TTL_MS	(300000u)	// 5 мин: данные старше - не свежие
 
@@ -317,6 +323,7 @@ typedef struct
 	uint16_t	ShortID;	// короткий ID маяка из рекламы (minor/instance)
 	int8_t		Rssi;		// уровень сигнала, дБм
 	uint8_t		Battery;	// заряд маяка: 0 разряжен, 1 предупреждение, 2 норма
+	uint8_t		age;	// возраст маяка из SCAN age=
 } __attribute__ ((__packed__)) ble_beacon_t;	// 4 байта = ble_beacon_t LoRa v4
 
 typedef struct
@@ -413,11 +420,18 @@ typedef struct//
    MSDGET, Mirax-Ble-protocol-v1 п.5) DevType ДРУГОЙ: 1 маяк, 2 СИЗ,
    3 браслет, 4 AVIS. Конвертация - при сборке MACSET/разборе MSDGET.
    Пустой слот = MAC из нулей (тип при этом не значим).                       */
-#define SNS_BLE_COUNT	(BLE_BEACONS_MAX + BLE_PPE_MAX + 2u)	/* 26 */
+#define SNS_BLE_COUNT (BLE_PPE_MAX + 2u)	/*  */
 
 /* Одна запись таблицы фильтра: MAC + тип, 7 байт (кратно 1).
    type - uint8_t, а НЕ enum: enum в этом проекте занимает 4 байта RAM и
    раздул бы запись/конфиг; значения - connect_dev_type_t. */
+/* Маяк: namespace 10 байт (Eddystone UID). Отдельно от MAC-таблицы, AT+NID. */
+typedef struct
+{
+	uint8_t				namespace[10];
+	uint8_t				valid;
+}SNS_Ble_Beacon_Type;
+
 typedef struct
 {
 	uint8_t				mac_addr[6];	// MAC BLE-устройства
@@ -430,8 +444,9 @@ typedef struct
 {
 	uint16_t			poll_period_s;	// период опроса кэша MSDGETALL, с
 	uint8_t				adv_power;		// мощность рекламы своего модуля (ADVPOWER)
-	uint8_t				slot_count;		// занятых слотов (0..SNS_BLE_COUNT)
 	SNS_Ble_Slot_Type	slot[SNS_BLE_COUNT];
+	uint8_t				beacon_count;
+	SNS_Ble_Beacon_Type	beacon[SNS_BLE_NID_MAX];
 }SNS_Ble_Type;
 
 typedef struct//

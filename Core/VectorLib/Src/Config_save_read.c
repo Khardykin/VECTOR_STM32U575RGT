@@ -846,7 +846,6 @@ void DefaultConfig(SNS_CFG *pSnsCfg)
 	// (MACSET), поэтому все записи нулевые, slot_count = 0.
 	pSnsCfg->Config_ble.poll_period_s = 5u;		// MSDGETALL каждые 5 с (спека v1)
 	pSnsCfg->Config_ble.adv_power     = 8u;		// ADVPOWER по умолчанию (Ble_Init)
-	pSnsCfg->Config_ble.slot_count    = 0u;
 	memset(pSnsCfg->Config_ble.slot, 0, sizeof(pSnsCfg->Config_ble.slot));
 	//----------------------------------------------------------------------------
 	// Настройка Lora
