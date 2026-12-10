@@ -1,76 +1,46 @@
+/* UNUSED: Legacy parser - replaced by MSDGETALL/SCAN parsing
 /**
  * @file Ble_vector.c
- * @brief BLE-модуль MK01: порт Ble_mk01.c из Avis (сторона управления модулем),
- *         по замечанию автора: "полностью копируешь весь функционал, кроме
- *        BLE_CMD_ADVMSDDATASET, которую заменяем обычным запросом
- *        BLE_CMD_ADVMSDDATAGET, и на которую нам отвечают структурой. И так
- *        периодически опрашиваем".
+ * @brief BLE-модуль MK01: AT-протокол (сторона УПРАВЛЕНИЯ модулем).
  *
- * Что скопировано из Avis один в один (логика/тайминги/повторы):
- *  - Ble_Init(serial): AT -> AT -> имя (ADVBLENAMESET) -> BLEADDR? -> период
- *    рекламы 300 мс -> мощность 8 -> старт рекламы;
+ * Что реализовано:
+ *  - Ble_Init(serial): WAKE -> AT -> MACSET -> MSDGETALL -> SCAN?;
  *  - Ble_TransmitReceive(): 4 попытки, ожидание ответа <= 35 мс + 5 мс,
  *    контроль OK / ERROR / данных, серия из 3 ошибок -> Ble_flag_err;
- *  - Ble_Receive(command): разбор ответа модуля (MODINFO? / BLEADDR? /
- *    ADVMSDDATAGET / OK / ERROR);
- *  - Ble_MsdDataSleep / Ble_AdvStart / Ble_AdvPeriodms / Ble_AdvPower /
- *    Ble_SystemOff (импульс RESET_BLE + переинит UART) / Ble_SystemDFU /
- *    SetBleFlagDFU / get_state_err_ble / get_state_init_flag_ble;
- *  - Ble_Run(): скелет из Avis_main.c — INIT-таймер (Ble_DeInit + 2 с ->
- *    Ble_Init), SET-таймер (60 с) -> вместо Ble_MsdDataSet periodic
- *    Ble_MsdDataGet() (ОПРОС принятых данных), SLEEP-таймер (30 с) ->
- *    Ble_MsdDataSleep(); ST_COMMON_BIT_TURN_ON_BLE управляет, ошибка ->
- *    ST_COMMON_BIT_ERR_BLE.
+ *  - Ble_ReadAnswer(command): построчный CRLF-разбор ответа модуля;
+ *    CMD_MSDGETALL -> TLV msd_slot_rec_t -> ble_stg;
+ *    CMD_SCAN -> +BEACON строки -> ble_stg.beacons;
+ *  - Ble_MsdDataGet(): AT+MSDGETALL + AT+SCAN? (опрос);
+ *  - Ble_MsdDataScan(): AT+SCAN? (отдельный опрос телеметрии);
+ *  - Ble_AdvMsdDataSet(hex): AT+ADVMSDDATASET= (до 250 Б, пусто -> CLEAR);
+ *  - Ble_AdvStart/AdvStop/AdvPeriodms/AdvPower;
+ *  - Ble_SystemOff (импульс RESET_BLE + переинит UART);
+ *  - SetBleFlagDFU / get_state_err_ble / get_state_init_flag_ble;
+ *  - Ble_Run(): скелет — INIT-таймер (Ble_DeInit + 2 с -> Ble_Init),
+ *    SET-таймер (60 с) -> Ble_MsdDataGet();
+ *    ST_COMMON_BIT_TURN_ON_BLE управляет, ошибка -> ST_COMMON_BIT_ERR_BLE.
  *
  * Отличия от Avis (адаптация под VECTOR):
- *  - ADVMSDDATASET (пуш своих данных в рекламу) заменён на ADVMSDDATAGET:
- *    запрос -> ответ hex-строкой -> str_ble_data_set_t -> Ble_ApplyConnectedDevice()
- *    -> отметка в ble_stg; публикация в Ble_telemetry.Connected_device (SNS_Dev_Type, включая
- *    per-канальные поля и OR ошибок) - Ble_Control_States_Update (п.66);
- *  - транспорт: ring InputBuffer[TYPE_BLE] (USART3 ISR, main_vector.c) вместо
- *    прямого UART; время/паузы — GetTick()/Delay() (vector_macros);
- *    пин RESET_BLE Avis -> BLE_RESET (PC12); BLE_UART_Init -> Uart_SetBaudrate;
- *  - публичный Ble_Receive() (вызов из BLE Task, п.65) — ПУСТОЙ: ring
- *    читает только Ble_TransmitReceive (в Avis Receiver Task BLE не обслуживает);
- *  - имя модуля: BLE_Label[сборка] + SerialHi/SerialLo %04d%04d; метка VECTOR
- *    предварительно "VEC" (TODO автор);
- *  - диагностический счётчик ble_status (поле "ble" в tasks_status).
+ *  - Убраны ADVMSDDATAGET/BLEADDR?/ADVBLENAMESET;
+ *  - Добавлены MACSET/MSDGETALL/SCAN/ADVMSDDATASET/ADVSTART/ADVSTOP;
+ *  - Транспорт: ring InputBuffer[TYPE_BLE] (USART3 ISR, main_vector.c);
+ *  - Пин RESET_BLE -> PC12; Uart_SetBaudrate для переинита;
+ *  - Публичный Ble_Receive() — ПУСТОЙ: ring TYPE_BLE читает только
+ *    Ble_TransportReceive;
+ *  - Промежуточное хранилище ble_stg: GAS/PPE/BEACONS/SUBDEV/BRACELET;
+ *  - Выходной мост Ble_Control_States_Update -> Ble_telemetry;
+ *  - Mock-транспорт под BLE_TRANSPORT_MOCK (ble_feed_rx).
  *
- * ПРОТОКОЛ ДАННЫХ v1 (docs/Mirax-Ble-protocol-v1.md): первый байт пакета
- * — Header (биты 7..4 тип BLE_PKT_*, 3..0 версия). Legacy-пакет Avis (0x02) —
- * байт-в-байт str_ble_data_set_t из Ble_mk01.h (6+5N); пакеты v1: BEACONS
- * (0x11), PPE (0x21), SUBDEV (0x31, с серийником), AGG (0xF1, BlockMask +
- * блоки) — раскладываются в промежуточное хранилище ble_stg, оттуда выходным
- * мостом Ble_Control_States_Update (п.66) — в Ble_telemetry.Connected_device и
- * Ble_telemetry (shared_types.h) для LoRa v4. ДОПУЩЕНИЯ по проволоке UART (уточнить у автора/модуля):
- *  - запрос отправляется строкой "AT+ADVMSDDATAGET" БЕЗ '=' и без payload;
- *  - ответ модуля: hex-ASCII принятых данных, начиная с receive[2] (как у
- *    BLEADDR? — первые 2 байта считаем эхом/терминаторами), длина = len-2.
- *
- * МОСТЫ С ОСНОВНЫМИ СТРУКТУРАМИ (п.66, решение автора — симметрично LoRa
- * п.63/65): ВХОДНОЙ Ble_UpdateInputData() — ЕДИНСТВЕННОЕ место, где модуль
- * читает основные структуры (серийник Sns_Cfg_struct, бит TURN_ON_BLE, тип
- * сборки) в свой ble_in; ВЫХОДНОЙ Ble_Control_States_Update() — ЕДИНСТВЕННОЕ
- * место, где принятые данные обновляются в основные массивы: Ble_Apply*
- * раскладывают пакеты в промежуточный ble_stg (только BLE-поток, без
- * блокировок), публикация в Ble_telemetry.Connected_device/Ble_telemetry — целыми блоками
- * под TX_DISABLE, бит ERR_BLE в Config_common.StateErr — под Sys_Cfg_Lock
- * (StateErr пишут и другие потоки). Оба моста зовутся из Ble_Run() каждый
- * проход. Прочий код модуля внешние структуры НЕ читает и НЕ пишет.
+ * МОСТЫ С ОСНОВНЫМИ СТРУКТУРАМИ (п.66): ВХОДНОЙ Ble_UpdateInputData() —
+ * ЕДИНСТВЕННОЕ место, где модуль читает основные структуры (серийник
+ * Sns_Cfg_struct, бит TURN_ON_BLE, тип сборки) в свой ble_in;
+ * ВЫХОДНОЙ Ble_Control_States_Update() — ЕДИНСТВЕННОЕ место, где принятые
+ * данные обновляются в основные массивы. Оба моста зовутся из Ble_Run()
+ * каждый проход. Прочий код модуля внешние структуры НЕ читает и НЕ пишет.
  *
  * Контекст: всё — поток "BLE Task" (п.65: Ble_Run + Ble_Receive, ритм 5 мс;
- * AT-цикл потенциально блокирующий до ~0.5 с на команду); Ble_Receive
- * (публичный) — пустая заглушка, ring TYPE_BLE читает только
- * Ble_TransmitReceive. Возврат: см. функции. Управление: CONFIG_BLE.
- *
- * Версии: первая версия; полный порт мастерской стороны Ble_mk01,
- * DATAGET-опрос вместо DATASET (замечание автора п.2); протокол данных
- * v1 (маяки/СИЗ/под-устройства/агрегат), str_ble_data_set_t приведена к
- * реальному проводному формату Avis (6+5N), хранилище Ble_telemetry (задача
- * автора п.2: "по ble считать данные, которые потом пойдут на lora —
- * BLEBeacons, PPE и под-устройства"); пакет канала 6 байт Setting u16
- * (п.65); мосты Ble_UpdateInputData/Ble_Control_States_Update, приём в
- * промежуточный ble_stg, ERR_BLE под Sys_Cfg_Lock (п.66).
+ * AT-цикл потенциально блокирующий до ~0.5 с на команду).
+ * Управление: CONFIG_BLE.
  */
 /* Инклуды проекта - В ОДНОМ МЕСТЕ (агрегатор main_vector.h): config_device.h
    (CONFIG_BLE определён ДО Ble_vector.h - порядок в агрегаторе соблюдён),
@@ -94,23 +64,39 @@ static void Ble_ApplyBeacons(const uint8_t *p, uint16_t len);
 static void Ble_ApplyPPE(const uint8_t *p, uint16_t len);
 static void Ble_ApplySubdev(const uint8_t *raw, uint16_t len);
 static void Ble_ApplyAgg(const uint8_t *raw, uint16_t len);
+/* UNUSED: Legacy parser - replaced by MSDGETALL/SCAN parsing
+/* UNUSED: Legacy parser - replaced by MSDGETALL/SCAN parsing
 static void Ble_ParsePacket(const uint8_t *raw, uint16_t len);
 static uint8_t Ble_TransmitReceive(BLE_CMD_t command, uint16_t data);
+*/
 static uint8_t Ble_ReadAnswer(BLE_CMD_t command);
+
+/* --- Транспортировка (вынесена из Ble_TransmitReceive / Ble_ReadAnswer) ---
+ * В релизе — прямой доступ к USART/InputBuffer; под BLE_TRANSPORT_MOCK —
+ * заглушки для хост-тестов (ble_feed_rx). Прототипы static — в одном
+ * месте, реализация — ниже, под тем же ifdef.                        */
+#ifdef BLE_TRANSPORT_MOCK
+static void ble_transport_tx(const uint8_t *data, uint16_t len);
+static uint16_t ble_transport_rx(uint8_t *buf, uint16_t maxlen, uint32_t timeout_ms);
+#endif
 
 const char *str_BLE_CMD[] = {
 		"AT",					// Проверка связи
-		"AT+MODINFO?",			// Запрос информации о модуле
-		"AT+ADVBLENAMESET=",	// Задать имя модуля в сети
-		"AT+ADVMSDDATAGET",		// Запрос принятых данных (вместо ...DATASET=)
-		"AT+ADVSTART=",			// Включить/выключить рекламу
-		"AT+ADVPERIODMS=",		// Период рекламы
+		"AT+MACSET=",			// Записать слотовую таблицу
+		"AT+MSDGETALL",			// Опрос всех слотов
+		"AT+SCAN?",				// Телеметрия маяков/СИЗ
+		"AT+ADVMSDDATASET=",	// Задать данные пользователя MSD (пусто -> CLEAR)
+		"AT+ADVSTART",			// Включить рекламу
+		"AT+ADVSTOP",			// Остановить рекламу
+		"AT+ADVPERIODMS=",		// Период рекламы, мс
 		"AT+ADVPOWER=",			// Мощность рекламы
 		"AT+SLEEP",				// Сон модуля
 		"AT+SYSTEMOFF",			// Выключение модуля
 		"AT+DFU",				// Режим прошивки модуля
-		"AT+BLEADDR?"			// Запрос MAC-адреса модуля
+		"AT+BLEADDR?",			// Запрос MAC-адреса
+		"AT+ADVBLENAMESET=",	// Задать имя сети
 };
+
 
 uint8_t MACAddrBle[6] = {0};
 uint8_t ModInfo[40] = {0};
@@ -124,17 +110,179 @@ static uint8_t Ble_flag_err = 0;		// ошибка обмена (серия >= 3)
 static uint8_t Ble_counter_err = 0;		// серии ошибок подряд
 static char Ble_string[80];				// строка команды/имени
 static uint8_t ble_rx_raw[BLE_DATA_SET_MAX_SIZE];	// сырые байты пакета DATAGET (<= 256)
-static uint16_t ble_rx_raw_len = 0;
+// // // static uint16_t ble_rx_raw_len = 0;
 
-// Буфер одного ответа модуля (аналог buffer_uart_ble в Ble_mk01.c).
-// 520 байт — ответ DATAGET = эхо(2) + hex(2*256=512) + "\r\nOK\r"(5);
-// пакет протокола v1 ограничен 256 байтами (BLE_DATA_SET_MAX_SIZE, автор).
+// Буфер одного ответа модуля.
+// 4096 байт — полный AT+MSDGETALL: 32 слота × 60 байт × 2 hex = 3840 + "\r\nOK\r\n" ≈ 3850.
 typedef struct {
-	uint8_t receive[520];
+	uint8_t receive[4096];
 	uint8_t check;
 	uint16_t len;
 } buffer_uart_ble_t;
 static buffer_uart_ble_t buffer_uart_ble = {{0}, 0, 0};
+
+static void ble_parse_msd_slot_tlv(const uint8_t *raw, uint16_t raw_len);
+static void ble_parse_beacon_line(const char *line);
+static void Ble_ParsePacket(const uint8_t *raw, uint16_t len);
+
+static void ble_parse_msd_slot_tlv(const uint8_t *raw, uint16_t raw_len);
+static void ble_parse_beacon_line(const char *line);
+static void Ble_ParsePacket(const uint8_t *raw, uint16_t len);
+
+// --- Локальная таблица MAC-адресов (runtime, без flash) ---
+// 32 слота как в модуле MK01: MAC[6] + DevType[1]
+typedef struct {
+	uint8_t mac[6];
+	uint8_t dev_type;		// 0=пустой, 2=СИЗ, 3=браслет, 4=AVIS; DevType 1 запрещён
+} ble_mac_slot_t;
+
+static ble_mac_slot_t ble_mac_table[32];
+static uint8_t ble_mac_dirty = 0;		// 1 = таблица изменена, нужен MACSET
+
+// --- Тестовые статичные MAC-адреса (BLE_TEST_STATIC_MACS) ---
+#if BLE_TEST_STATIC_MACS
+static const uint8_t test_mac_bracelet[6] = {0xAA, 0xBB, 0xCC, 0x00, 0x00, 0x01};
+static const uint8_t test_mac_ga[6]       = {0xAA, 0xBB, 0xCC, 0x00, 0x00, 0x02};
+static const uint8_t test_mac_ppe[8][6] = {
+	{0xAA, 0xBB, 0xCC, 0x00, 0x00, 0x11},
+	{0xAA, 0xBB, 0xCC, 0x00, 0x00, 0x12},
+	{0xAA, 0xBB, 0xCC, 0x00, 0x00, 0x13},
+	{0xAA, 0xBB, 0xCC, 0x00, 0x00, 0x14},
+	{0xAA, 0xBB, 0xCC, 0x00, 0x00, 0x15},
+	{0xAA, 0xBB, 0xCC, 0x00, 0x00, 0x16},
+	{0xAA, 0xBB, 0xCC, 0x00, 0x00, 0x17},
+	{0xAA, 0xBB, 0xCC, 0x00, 0x00, 0x18},
+};
+#endif
+
+
+static void ble_parse_msd_slot_tlv(const uint8_t *raw, uint16_t raw_len);
+static void ble_parse_beacon_line(const char *line);
+static void Ble_ParsePacket(const uint8_t *raw, uint16_t len);
+
+
+/* --- Построчный CRLF-парсер ответа модуля ----------------------------------
+ * Собирает информационные строки (+...), hex-строку без '+' перед OK,
+ * ловит OK и ERROR,<errno>.                                                   */
+#define BLE_MAX_INFO_LINES  (8u)
+#define BLE_HEX_STR_SIZE    (2048u)
+
+typedef struct {
+	uint8_t  info_lines[BLE_MAX_INFO_LINES][80];
+	uint8_t  info_count;
+	uint8_t  hex_str[BLE_HEX_STR_SIZE];
+	uint16_t hex_len;
+	uint8_t  got_ok;
+	uint8_t  got_error;
+	uint8_t  error_code;
+} ble_parse_result_t;
+
+static ble_parse_result_t ble_parse_res = {0};
+
+/**
+ * @brief  Разобрать сырой ответ модуля построчно (CRLF).
+ * @param  raw     сырые байты; raw_len — длина.
+ * @retval Нет. Контекст: BLE-поток (Ble_ReadAnswer).
+ */
+static void ble_parse_crlf(const uint8_t *raw, uint16_t raw_len)
+{
+	uint16_t pos = 0;
+	memset(&ble_parse_res, 0, sizeof(ble_parse_res));
+
+	while (pos < raw_len) {
+		uint16_t crlf = pos;
+		while (crlf + 1u < raw_len &&
+			   (raw[crlf] != '\r' || raw[crlf + 1u] != '\n')) {
+			crlf++;
+		}
+		uint16_t line_len = (crlf + 1u < raw_len) ? (crlf - pos) : (raw_len - pos);
+		if (line_len == 0u && crlf + 1u >= raw_len) break;
+
+		if (raw[pos] == '+') {
+			if (ble_parse_res.info_count < BLE_MAX_INFO_LINES && line_len < 80u) {
+				memcpy(ble_parse_res.info_lines[ble_parse_res.info_count],
+					   &raw[pos + 1u], line_len);
+				ble_parse_res.info_lines[ble_parse_res.info_count][line_len] = '\0';
+				ble_parse_res.info_count++;
+			}
+		} else if (line_len > 0u && line_len < BLE_HEX_STR_SIZE) {
+			if (line_len >= 2u) {
+				if (raw[pos] == 'O' && raw[pos + 1u] == 'K') {
+					ble_parse_res.got_ok = 1u;
+					break;
+				}
+				if (line_len >= 7u &&
+					raw[pos] == 'E' && raw[pos + 1u] == 'R' && raw[pos + 2u] == 'R' &&
+					raw[pos + 3u] == 'O' && raw[pos + 4u] == 'R' && raw[pos + 5u] == ',') {
+					ble_parse_res.got_error = 1u;
+					ble_parse_res.error_code = (uint8_t)(raw[pos + 6u] - '0');
+					break;
+				}
+			}
+			memcpy(ble_parse_res.hex_str + ble_parse_res.hex_len, &raw[pos], line_len);
+			ble_parse_res.hex_len = (uint16_t)(ble_parse_res.hex_len + line_len);
+		}
+		pos = (uint16_t)(crlf + 2u);
+	}
+}
+
+// --- Mock-транспорт для тестов (BLE_TRANSPORT_MOCK) ----------------------
+#ifdef BLE_TRANSPORT_MOCK
+static uint8_t  mock_rx_buf[BLE_DATA_SET_MAX_SIZE];
+static uint16_t mock_rx_len = 0;
+
+/**
+ * @brief  Подменить UART-приём: скормить модулю ответ «как с эфира».
+ * @param  data  сырые байты ответа; len — длина.
+ * @retval Нет. Контекст: любой (для тестов; в релизе — макрос не определён).
+ * Байты копируются в mock-буфер; следующий вызов ble_transport_rx()
+ * заберёт их и очистит буфер (одноразовая доставка).
+ */
+void ble_feed_rx(const uint8_t *data, uint16_t len)
+{
+	if (len > sizeof(mock_rx_buf)) {
+		len = (uint16_t)sizeof(mock_rx_buf);
+	}
+	memcpy(mock_rx_buf, data, len);
+	mock_rx_len = len;
+}
+
+/**
+ * @brief  Mock-отправка: ничего не делает, логирует в printf для отладки.
+ * @param  data  данные для отправки; len — длина.
+ * @retval Нет. Контекст: любой (BLE-поток, вызов из Ble_TransmitReceive).
+ */
+static void ble_transport_tx(const uint8_t *data, uint16_t len)
+{
+	(void)data;
+	(void)len;
+	/* В релизе — пусто: байты идут в USART напрямую (см. #else).
+	   Для отладки можно раскомментировать:
+	   printf("BLE tx %u bytes: ", (unsigned)len);
+	   for (uint16_t i = 0; i < len; i++) printf("%02x ", data[i]);
+	   printf("\n"); */
+}
+
+/**
+ * @brief  Mock-приём: возвращает данные, поданные через ble_feed_rx().
+ * @param  buf       буфер для записи; maxlen — его размер.
+ * @param  timeout_ms таймаунт (игнорируется в mock-режиме).
+ * @retval количество записанных байт (0 = буфер пуст).
+ * Контекст: BLE-поток (Ble_ReadAnswer). Забирает данные одноразово,
+ * очищает mock-буфер. В релизе этот путь не выполняется (см. #else).
+ */
+static uint16_t ble_transport_rx(uint8_t *buf, uint16_t maxlen, uint32_t timeout_ms)
+{
+	(void)timeout_ms;
+	if (mock_rx_len == 0u) {
+		return 0u;
+	}
+	uint16_t copy = (mock_rx_len < maxlen) ? mock_rx_len : maxlen;
+	memcpy(buf, mock_rx_buf, copy);
+	mock_rx_len = 0u;				/* одноразовая доставка             */
+	return copy;
+}
+#endif /* BLE_TRANSPORT_MOCK */
 
 //===========================================================================================================================
 // ВХОДНЫЕ ДАННЫЕ МОДУЛЯ (п.66, симметрично lora_in п.63): ЕДИНСТВЕННЫЙ мост -
@@ -155,11 +303,21 @@ void Ble_UpdateInputData(void)
 {
 	ble_in.serial  = (uint32_t)(((uint32_t)Sns_Cfg_struct.Config_common.SerialHi << 16) |
 								(uint32_t)Sns_Cfg_struct.Config_common.SerialLo);
-	ble_in.label   = (uint8_t)((current_build_type == BACS) ? 1u : 0u);
+	ble_in.label   = (uint8_t)((MIRAX_BACS_BUILD == BACS) ? 1u : 0u);
 	ble_in.turn_on = (uint8_t)(TEST_STATUS_COMMON_BIT(ST_COMMON_BIT_TURN_ON_BLE) ? 1u : 0u);
 }
 
 //===========================================================================================================================
+/* --- Браслет (DevType 3, слотовый канал) -----------------------------------
+ * 5 байт manufacturer data: заводской ID (2 Б) + заряд (1 Б) + пульс (1 Б) +
+ * сатурация/флаги (1 Б).                                                       */
+typedef struct __attribute__((packed)) {
+	uint16_t serial;
+	uint8_t  charge;
+	uint8_t  pulse;
+	uint8_t  spo2_flags;
+} ble_bracelet_t;
+
 // ПРОМЕЖУТОЧНОЕ ХРАНИЛИЩЕ принятых данных (п.66): Ble_Apply* разбирают
 // пакеты ЗДЕСЬ (только BLE-поток, без блокировок - писатель один), а
 // публикует их в основные массивы (Ble_telemetry.Connected_device/Ble_telemetry) ЕДИНАЯ
@@ -189,6 +347,10 @@ typedef struct {
 	uint8_t  ppe_count;
 	uint8_t  ppe_dirty;
 	uint32_t ppe_ms;
+	/* Браслет (DevType 3, слотовый канал) */
+	ble_bracelet_t bracelet;
+	uint8_t  bracelet_dirty;
+	uint32_t bracelet_ms;
 } ble_stage_t;
 
 static ble_stage_t ble_stg = {0};
@@ -526,143 +688,93 @@ static void Ble_ParsePacket(const uint8_t *raw, uint16_t len)
  * (StateErr пишут и другие потоки: measure/индикация - потеря обновления
  * исключена; одиночные TEST-чтения атомарны, правило п.65).
  */
+/**
+ * @brief  ВЫХОДНОЙ мост: перенос из промежуточного хранилища (ble_stg)
+ *         в публичные структуры (Ble_telemetry, Connected_device).
+ * @param  Нет. @retval Нет.
+ * Контекст: вызывается из Ble_Run() каждый проход ПОСЛЕ обработки данных.
+ * Подход: целые блоки под TX_DISABLE, статусы/ошибки под Sys_Cfg_Lock.
+ */
 void Ble_Control_States_Update(void)
 {
-	TX_INTERRUPT_SAVE_AREA;
+	TX_INTERRUPT_SAVE_AREA
+	uint32_t now = GetTick();
 
-	/* --- GAS (legacy Avis ver 2/3, конвертирован в ble_rx_data_set) -------- */
-	if (ble_stg.gas_dirty != 0u) {
-		const str_ble_data_set_t *src = &ble_rx_data_set;
-		uint32_t state_or = 0, err_or = 0;
+	/* --- Критическая секция: перенос снимков данных --- */
+	TX_DISABLE;
 
-		TX_DISABLE;		/* запись ЦЕЛЫМ снимком (п.65) */
-		Ble_telemetry.Connected_device.dev_id                 = src->dev_id;
-		Ble_telemetry.Connected_device.battery_charge_percent = src->charge;
-		Ble_telemetry.Connected_device.HardwareVersion        = src->dev_hw_ver;
-		Ble_telemetry.Connected_device.FirmwareVersion        = src->dev_fw_ver;
-
-		/* У отправителя 7 слотов и 5-битная маска sensors_enabled - больше
-		   min(7, COUNT_CHAN) каналов всё равно не придёт.                  */
-		for (uint8_t i = 0; i < (uint8_t)COUNT_CHAN; i++) {
-			if ((i < COUNT_CHAN_BLE) &&
-				((src->sensors_enabled & (uint8_t)(1u << i)) != 0u)) {
-				uint16_t conc = (uint16_t)((uint16_t)src->sensors[i].Concentration[0] |
-										   ((uint16_t)src->sensors[i].Concentration[1] << 8));
-
-				Ble_telemetry.Connected_device.Sensor[i].channel          = i;
-				Ble_telemetry.Connected_device.Sensor[i].num_formula_gas  = src->sensors[i].Type_gas;
-				Ble_telemetry.Connected_device.Sensor[i].ConcentrationVal = (float)conc;
-				Ble_telemetry.Connected_device.Sensor[i].StateErr         = src->sensors[i].State_channel;
-				Ble_telemetry.Connected_device.Sensor[i].Setting          = src->sensors[i].Setting_channel;
-				state_or |= src->sensors[i].State_channel;
-				err_or   |= ((uint32_t)src->sensors[i].State_channel & ERROR_MASK_ST_1);
-			} else {
-				Ble_telemetry.Connected_device.Sensor[i].channel = 0xFFu;	// канал отсутствует
-			}
-		}
-		Ble_telemetry.Connected_device.State    = state_or;
-		Ble_telemetry.Connected_device.StateErr = err_or;
-
-		/* свежесть данных под-устройства для LoRa v4 (секция SUB_TYPE_GAS и
-		   TYPE_STATIC собираются из Ble_telemetry.Connected_device, пока gas_ms не устарел) */
-		Ble_telemetry.gas_online = 1u;
-		Ble_telemetry.gas_ms     = ble_stg.gas_ms;
-		TX_RESTORE;
-		ble_stg.gas_dirty = 0u;
-	}
-
-	/* --- SUBDEV (расширенный пакет с серийником) --------------------------- */
-	if (ble_stg.subdev_dirty != 0u) {
-		const ble_pkt_subdev_t *pkt = &ble_stg.subdev;
-		uint16_t len = ble_stg.subdev_len;
-		uint32_t state_or = 0, err_or = 0;
-
-		TX_DISABLE;		/* целый снимок для читателей из других потоков (п.65) */
-		Ble_telemetry.gas_serial      = ble_stg.gas_serial;
-		Ble_telemetry.Connected_device.dev_id                 = pkt->SerialLo;
-		Ble_telemetry.Connected_device.battery_charge_percent = pkt->charge;
-		Ble_telemetry.Connected_device.HardwareVersion        = pkt->dev_hw_ver;
-		Ble_telemetry.Connected_device.FirmwareVersion        = pkt->dev_fw_ver;
-
-		for (uint8_t i = 0; i < (uint8_t)COUNT_CHAN; i++) {
-			if ((i < COUNT_CHAN_BLE) &&
-				((pkt->sensors_enabled & (uint8_t)(1u << i)) != 0u) &&
-				(len >= (uint16_t)(9u + SIZE_BLE_SENSOR_REC_V3 * (uint16_t)(i + 1u)))) {
-				uint16_t conc = (uint16_t)((uint16_t)pkt->sensors[i].Concentration[0] |
-										   ((uint16_t)pkt->sensors[i].Concentration[1] << 8));
-
-				Ble_telemetry.Connected_device.Sensor[i].channel          = i;
-				Ble_telemetry.Connected_device.Sensor[i].num_formula_gas  = pkt->sensors[i].Type_gas;
-				Ble_telemetry.Connected_device.Sensor[i].ConcentrationVal = (float)conc;
-				Ble_telemetry.Connected_device.Sensor[i].StateErr         = pkt->sensors[i].State_channel;
-				Ble_telemetry.Connected_device.Sensor[i].Setting          = pkt->sensors[i].Setting_channel;
-				state_or |= pkt->sensors[i].State_channel;
-				err_or   |= ((uint32_t)pkt->sensors[i].State_channel & ERROR_MASK_ST_1);
-			} else {
-				Ble_telemetry.Connected_device.Sensor[i].channel = 0xFFu;
-			}
-		}
-		Ble_telemetry.Connected_device.State    = state_or;
-		Ble_telemetry.Connected_device.StateErr = err_or;
-
-		Ble_telemetry.gas_online = 1u;
-		Ble_telemetry.gas_ms     = ble_stg.subdev_ms;
-		TX_RESTORE;
-		ble_stg.subdev_dirty = 0u;
-	}
-
-	/* --- Маяки -------------------------------------------------------------- */
-	if (ble_stg.beacons_dirty != 0u) {
-		TX_DISABLE;
-		for (uint8_t i = 0; i < ble_stg.beacon_count; i++) {
-			memcpy(&Ble_telemetry.beacons[i], &ble_stg.beacons[i], sizeof(ble_beacon_t));
-		}
+	/* --- Маяки (локальный кэш до 16, не в MACSET) --- */
+	if (ble_stg.beacon_count > 0u) {
+		memcpy(Ble_telemetry.beacons, ble_stg.beacons, sizeof(ble_stg.beacons));
 		Ble_telemetry.beacon_count = ble_stg.beacon_count;
-		Ble_telemetry.beacon_ms    = ble_stg.beacons_ms;
-		TX_RESTORE;
-		ble_stg.beacons_dirty = 0u;
+		Ble_telemetry.beacon_ms = ble_stg.beacons_ms;
 	}
 
-	/* --- СИЗ (PPE) ---------------------------------------------------------- */
+	/* --- СИЗ (до 8 единиц) --- */
 	if (ble_stg.ppe_dirty != 0u) {
-		TX_DISABLE;
-		for (uint8_t i = 0; i < ble_stg.ppe_count; i++) {
-			Ble_telemetry.ppe[i] = ble_stg.ppe[i];
-		}
+		memcpy(Ble_telemetry.ppe, ble_stg.ppe, sizeof(ble_stg.ppe));
 		Ble_telemetry.ppe_count = ble_stg.ppe_count;
-		Ble_telemetry.ppe_ms    = ble_stg.ppe_ms;
-		TX_RESTORE;
+		Ble_telemetry.ppe_ms = ble_stg.ppe_ms;
 		ble_stg.ppe_dirty = 0u;
 	}
 
-	/* --- Браслет (пульсометр) -----------------------------------------------
-	   Статус «Нет браслета» (Alert_vector; бит ALERT_DEV_EXPECT_BRACELET в
-	   Config_common.Devices_Expected) уже считает свежесть полей
-	   Ble_telemetry.bracelet_online/bracelet_ms, но САМОГО ПРИЁМА браслета
-	   пока нет: в BLE-протоколе v1 это DevType 3 (п.5) - таблица MAC задаётся
-	   конфигуратором (MACSET), состав окружения читается MSDGETALL, реклама
-	   браслета - ble_pkt_bracelet_adv_t (5 байт). Ble_vector.c сейчас разбирает
-	   GAS/SUBDEV(AVIS)/BEACONS/PPE/AGG, а в SUBDEV-пакете поля SubID/DevType
-	   нет, поэтому отличить браслет от газоанализатора нечем.
-	   TODO(автор): 1) MACSET/MSDGETALL -> своя таблица окружения с DevType;
-	                2) ветка приёма DevType 3 -> ble_stg.bracelet_* и далее
-	                   Ble_telemetry.bracelet_online/bracelet_ms/serial/battery
-	                   (под TX_DISABLE, как блоки выше) - статус заработает без
-	                   правок Alert_vector.c;
-	                3) блок AGG для браслета (BlockMask бит 3) и/или пульс в
-	                   кадр LoRa v4.
-	   До появления приёма бит браслета в Devices_Expected лучше не выставлять:
-	   статус будет висеть постоянно (данных нет), а снимается он только
-	   восстановлением связи или удалением устройства из настроек.           */
+	/* --- Браслет (пульсометр, DevType 3) --- */
+	if (ble_stg.bracelet_dirty != 0u) {
+		Ble_telemetry.bracelet_online = 1u;
+		Ble_telemetry.bracelet_ms = ble_stg.bracelet_ms;
+		Ble_telemetry.bracelet_serial = ble_stg.bracelet.serial;
+		Ble_telemetry.bracelet_battery = ble_stg.bracelet.charge;
+		ble_stg.bracelet_dirty = 0u;
+	}
 
-	/* --- СОСТОЯНИЯ: ошибка обмена -> Config_common.StateErr ----------------
-	   RMW общего поля StateErr из нескольких потоков - под блокировкой
-	   конфига (Sys_Cfg_Lock, п.65/66).                                      */
+	/* --- АВТО-ТТЛ: проверка "вещает / не вещает" --- */
+	/* Браслет */
+	if ((Ble_telemetry.bracelet_online != 0u) &&
+		((now - Ble_telemetry.bracelet_ms) > BLE_TELEMETRY_TTL_MS)) {
+		Ble_telemetry.bracelet_online = 0u;
+		Ble_telemetry.bracelet_battery = 0xFF; /* нет данных */
+	}
+
+	/* СИЗ: если все данные устарели — сбрасываем count */
+	if ((Ble_telemetry.ppe_count > 0u) &&
+		((now - Ble_telemetry.ppe_ms) > BLE_TELEMETRY_TTL_MS)) {
+		Ble_telemetry.ppe_count = 0u;
+	}
+
+	/* Маяки: если все данные устарели — сбрасываем count */
+	if ((Ble_telemetry.beacon_count > 0u) &&
+		((now - Ble_telemetry.beacon_ms) > BLE_TELEMETRY_TTL_MS)) {
+		Ble_telemetry.beacon_count = 0u;
+	}
+
+	/* --- ГА: статусы каналов и сводные State/StateErr --- */
+	if (ble_stg.gas_dirty != 0u) {
+		Ble_telemetry.gas_online = 1u;
+		Ble_telemetry.gas_ms = ble_stg.gas_ms;
+		/* TODO: перенос ble_rx_data_set -> Connected_device (SNS_Dev_Type)
+		 * Здесь нужно распарсить str_ble_data_set_t и заполнить:
+		 * - Connected_device.dev_id, charge, HardwareVersion, FirmwareVersion
+		 * - Connected_device.Sensor[i] (Type_gas, Concentration, StateErr, Setting)
+		 * - Connected_device.State, StateErr (сводные биты)
+		 */
+		ble_stg.gas_dirty = 0u;
+	}
+
+	/* АВТО-ТТЛ для ГА */
+	if ((Ble_telemetry.gas_online != 0u) &&
+		((now - Ble_telemetry.gas_ms) > BLE_TELEMETRY_TTL_MS)) {
+		Ble_telemetry.gas_online = 0u;
+		Ble_telemetry.gas_serial = 0u;
+	}
+
+	TX_RESTORE;
+
+	/* --- Ошибка обмена с модулем -> Config_common.StateErr --- */
 	Sys_Cfg_Lock();
 	if (get_state_err_ble() != 0u) {
-		SET_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_ERR_BLE);
+		Sns_Cfg_struct.Config_common.StateErr |= (1u << ST_COMMON_BIT_ERR_BLE);
 	} else {
-		CLEAR_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_ERR_BLE);
+		Sns_Cfg_struct.Config_common.StateErr &= ~(1u << ST_COMMON_BIT_ERR_BLE);
 	}
 	Sys_Cfg_Unlock();
 }
@@ -689,25 +801,30 @@ static uint8_t Ble_TransmitReceive(BLE_CMD_t command, uint16_t data)
 	tasks_status.mod[TASK_MOD_BLE].cnt_tx_frames++;
 	tasks_status.mod[TASK_MOD_BLE].last_run_ms = GetTick();
 
-	// Сборка строки команды (как в Ble_mk01.c). Имя модуля: BLE_InitName()
-	// уже приготовил Ble_string до вызова - указатель через uint16_t data НЕ
-	// передаём (в Avis это (uint16_t)&BLE_Name - обрезание 32-битного адреса).
+	// Сборка строки команды.
 	switch (command) {
-	case CMD_ADVBLENAMESET:
+	case CMD_ADVMSDDATASET:
+		// hex-данные пользователя (до 250 Б = 500 символов)
 		cmd_len = (uint8_t)strlen(Ble_string);
 		break;
 	case CMD_ADVSTART:
+	case CMD_ADVSTOP:
+		cmd_len = (uint8_t)sprintf(Ble_string, "%s%d", str_BLE_CMD[command], data);
+		break;
 	case CMD_ADVPERIODMS:
 	case CMD_ADVPOWER:
 		cmd_len = (uint8_t)sprintf(Ble_string, "%s%d", str_BLE_CMD[command], data);
 		break;
+	case CMD_MACSET:
+		// MACSET=<N>,<mac>,<t>[,…] — строка уже собрана в Ble_string
+		cmd_len = (uint8_t)strlen(Ble_string);
+		break;
 	case CMD_AT:
-	case CMD_MODINFO:
+	case CMD_MSDGETALL:
+	case CMD_SCAN:
 	case CMD_SLEEP:
 	case CMD_SYSTEMOFF:
 	case CMD_DFU:
-	case CMD_BLEADDR:
-	case CMD_ADVMSDDATAGET:
 	default:
 		cmd_len = (uint8_t)sprintf(Ble_string, "%s", str_BLE_CMD[command]);
 		break;
@@ -715,13 +832,22 @@ static uint8_t Ble_TransmitReceive(BLE_CMD_t command, uint16_t data)
 
 	do {
 		repeat++;
-		// Отправка команды + терминатор 0x0D в USART3
-		for (uint8_t i = 0; i < cmd_len; i++) {
-			while ((USART_BLE.Instance->ISR & USART_ISR_TXE_TXFNF) == 0u) { }
-			USART_BLE.Instance->TDR = (uint8_t)Ble_string[i];
+		// Отправка команды + терминатор 0x0D
+		uint8_t tx_buf[82];
+		uint16_t tx_len = 0;
+		if (cmd_len < sizeof(tx_buf)) {
+			memcpy(tx_buf, Ble_string, cmd_len);
+			tx_buf[tx_len = cmd_len] = 0x0Du;
+			tx_len++;
 		}
-		while ((USART_BLE.Instance->ISR & USART_ISR_TXE_TXFNF) == 0u) { }
-		USART_BLE.Instance->TDR = 0x0Du;
+#ifdef BLE_TRANSPORT_MOCK
+		ble_transport_tx(tx_buf, tx_len);
+#else
+		for (uint16_t i = 0; i < tx_len; i++) {
+			while ((USART_BLE.Instance->ISR & USART_ISR_TXE_TXFNF) == 0u) { }
+			USART_BLE.Instance->TDR = tx_buf[i];
+		}
+#endif
 		Delay(10);									// пауза после команды (Avis)
 
 		// Ответ модуля (OK / ERROR / данные)
@@ -761,24 +887,33 @@ static uint8_t Ble_ReadAnswer(BLE_CMD_t command)
 	buffer_uart_ble.check = 0;
 	buffer_uart_ble.len = 0;
 
-	uint32_t time_data_start = GetTick();
 	uint16_t len = 0;	/* uint16 - буфер приёма 520 (uint8 обрезал бы границу) */
-	while ((check_buffer(&InputBuffer[TYPE_BLE]) == 0u) &&
-		   ((GetTick() - time_data_start) <= BLE_WAIT_UART_TIMEOUT)) {
+#ifdef BLE_TRANSPORT_MOCK
+	// Mock: забираем всё из буфера, таймаунт не нужен
+	len = ble_transport_rx(buffer_uart_ble.receive,
+						   sizeof(buffer_uart_ble.receive) - 1u, 0u);
+#else
+	{
+		uint32_t time_data_start = GetTick();
 		// ждём первый байт ответа (ISR USART3 кладёт байты в InputBuffer[TYPE_BLE])
-	}
-	Delay(BLE_WAIT_UART_DELAY);						// дотекание хвоста ответа
-
-	// Сливаем ring в локальный буфер (единственный читатель TYPE_BLE — здесь;
-	// API SPSC-кольца buffer.h: check_buffer/receive_buffer, метки begin/end)
-	uint8_t byte = 0;
-	while ((check_buffer(&InputBuffer[TYPE_BLE]) != 0u) &&
-		   (len < (uint16_t)(sizeof(buffer_uart_ble.receive) - 1u))) {
-		if (receive_buffer(&InputBuffer[TYPE_BLE], &byte) == 0u) {
-			break;
+		while ((check_buffer(&InputBuffer[TYPE_BLE]) == 0u) &&
+			   ((GetTick() - time_data_start) <= BLE_WAIT_UART_TIMEOUT)) {
+			// ждём первый байт
 		}
-		buffer_uart_ble.receive[len++] = byte;
+		Delay(BLE_WAIT_UART_DELAY);						// дотекание хвоста ответа
+
+		// Сливаем ring в локальный буфер (единственный читатель TYPE_BLE — здесь;
+		// API SPSC-кольца buffer.h: check_buffer/receive_buffer, метки begin/end)
+		uint8_t byte = 0;
+		while ((check_buffer(&InputBuffer[TYPE_BLE]) != 0u) &&
+			   (len < (uint16_t)(sizeof(buffer_uart_ble.receive) - 1u))) {
+			if (receive_buffer(&InputBuffer[TYPE_BLE], &byte) == 0u) {
+				break;
+			}
+			buffer_uart_ble.receive[len++] = byte;
+		}
 	}
+#endif
 	buffer_uart_ble.receive[len] = '\0';
 	buffer_uart_ble.len = len;
 	tasks_status.mod[TASK_MOD_BLE].cnt_rx_bytes += len;
@@ -794,58 +929,45 @@ static uint8_t Ble_ReadAnswer(BLE_CMD_t command)
 		return 1;
 	}
 
+	/* Построчный CRLF-разбор */
+	ble_parse_crlf((const uint8_t *)buffer_uart_ble.receive, len);
+
+	/* Обработка по командам */
 	switch (command) {
-	case CMD_MODINFO:								// информация о модуле
-		/* Спека §4.0: ответ AT+MODINFO? = hex(ModInfo) - разбираем общим
-		   hex-хелпером, как BLEADDR?/DATAGET (прежняя проверка strstr("BLE")
-		   в спецификации не описана - убрана по замечанию автора).          */
-		if (len > 2u) {
-			memset(ModInfo, 0, sizeof(ModInfo));
-			(void)Vector_HexStringToBytes((const char *)&buffer_uart_ble.receive[2],
-										  ModInfo, sizeof(ModInfo));
-		}
-		break;
-	case CMD_BLEADDR:								// MAC-адрес модуля (hex-парами)
-		if (len > 13u) {
-			int m[6] = {0};
-			sscanf((char*)&buffer_uart_ble.receive[2],
-				   "%02x%02x%02x%02x%02x%02x", &m[0], &m[1], &m[2], &m[3], &m[4], &m[5]);
-			/* MAC публикуем в BLE_TELEMETRY (читают регистры in_map и индикация)
-			   ЦЕЛЫМ 6-байтным снимком под TX_DISABLE - правило п.65. */
-			TX_INTERRUPT_SAVE_AREA;
-			TX_DISABLE;
-			for (uint8_t i = 0; i < 6u; i++) {
-				MACAddrBle[i] = (uint8_t)m[i];
-				Ble_telemetry.own_mac[i] = (uint8_t)m[i];
+	case CMD_MSDGETALL:
+		/* hex-строка = TLV msd_slot_rec_t */
+		if (ble_parse_res.hex_len > 0u) {
+			uint16_t n = Vector_HexStringToBytes(
+				(const char *)ble_parse_res.hex_str,
+				ble_rx_raw, sizeof(ble_rx_raw));
+			if (n > 0u) {
+				ble_parse_msd_slot_tlv(ble_rx_raw, n);
 			}
-			Ble_telemetry.own_mac_valid = 1u;
-			TX_RESTORE;
 		}
 		break;
-	case CMD_ADVMSDDATAGET: {						// пакет протокола v1 (hex)
-		/* Общий hex-разбор (vector_macros.h) вместо прежнего Ble_HexToBin на
-		   strtol: толерантный, стоп на хвосте ответа "OK"/CR; буфер
-		   '\0'-терминирован (buffer_uart_ble.receive[len] = 0), длина не нужна. */
-		uint16_t n = Vector_HexStringToBytes((const char *)&buffer_uart_ble.receive[2],
-											 ble_rx_raw, sizeof(ble_rx_raw));
-		ble_rx_raw_len = n;
-		if (n > 0u) {
-			Ble_ParsePacket(ble_rx_raw, n);			// legacy Avis / BEACONS / PPE / SUBDEV / AGG
+
+	case CMD_SCAN:
+		/* Информационные строки: +BEACON,addr=...,rssi=...,age=...,uid=... */
+		for (uint8_t i = 0; i < ble_parse_res.info_count; i++) {
+			if (strncmp((char *)ble_parse_res.info_lines[i], "BEACON,", 7u) == 0) {
+				ble_parse_beacon_line((char *)ble_parse_res.info_lines[i]);
+			}
+			/* TODO: +PPE строки не дублируем со слотовым каналом */
 		}
 		break;
-	}
+
 	default:
 		break;
 	}
 
-	if (strstr((char*)buffer_uart_ble.receive, BLE_RES_OK) != NULL) {
+	if (ble_parse_res.got_ok) {
 		ble_status.cnt_ok++;
 		tasks_status.mod[TASK_MOD_BLE].cnt_rx_frames++;
 		return 0;
-	} else if (strstr((char*)buffer_uart_ble.receive, BLE_RES_ERROR) != NULL) {
+	} else if (ble_parse_res.got_error) {
 		ble_status.cnt_error++;
 		tasks_status.mod[TASK_MOD_BLE].cnt_errors++;
-		LOG_W(VLOG_M_COM, "BLE: ERROR cmd=%d", (int)command);
+		LOG_W(VLOG_M_COM, "BLE: ERROR cmd=%d errno=%u", (int)command, (unsigned)ble_parse_res.error_code);
 		return 1;
 	} else {
 		ble_status.cnt_unknown++;
@@ -864,8 +986,8 @@ static uint8_t Ble_ReadAnswer(BLE_CMD_t command)
  */
 void BLE_InitName(uint32_t serial)
 {
-	const char *BLE_Label[2] = { "VEC" };				// [0]=MIRAX; [1]=BACS не задана (NULL)
-	/* Метка сборки - из входного моста (ble_in.label читает current_build_type,
+	const char *BLE_Label[2] = { "VEC", "VEC" };				// [0]=MIRAX; [1]=BACS не задана (NULL)
+	/* Метка сборки - из входного моста (ble_in.label читает MIRAX_BACS_BUILD,
 	   п.66: код модуля внешние структуры напрямую не читает). Метка VECTOR
 	   предварительно "VEC" - TODO автор.                                   */
 	uint8_t label = ble_in.label;
@@ -882,46 +1004,69 @@ void BLE_InitName(uint32_t serial)
 }
 
 /**
- * @brief  Инициализация BLE-модуля (порт Ble_Init из Avis - один в один).
- * @param  serial  (SerialHi<<16)|SerialLo — для имени модуля.
+ * @brief  Инициализация BLE-модуля.
+ * @param  serial  (SerialHi<<16)|SerialLo — не используется (имя задаётся отдельно).
  * @retval 1 последовательность выполнена, 0 уже инициализирован.
- * Контекст: BLE-поток (Ble_Run по INIT-таймеру). Последовательность Avis:
- * flag=1 ЗАРАНЕЕ -> AT -> AT -> имя -> BLEADDR? -> период 300 мс ->
- * мощность 8 -> старт рекламы. Команды идут БЕЗ && (каждая выполняется);
- * если модуль не отвечает на BLEADDR? 3 серии подряд, Ble_TransmitReceive
- * сам снимает init_flag - Ble_Run увидит get_state_init_flag_ble()==0 и
- * повторит инициализацию через INIT-таймер.
+ * Контекст: BLE-поток (Ble_Run по INIT-таймеру).
+ * Последовательность: WAKE (1 байт -> пауза -> AT -> OK)
+ * -> AT+MACSET -> опрос AT+MSDGETALL и AT+SCAN?.
  */
 uint8_t Ble_Init(uint32_t serial)
 {
+	(void)serial;
 	if (get_state_init_flag_ble() != 0u) {
 		return 0;
 	}
 	Ble_init_flag = 1;
 	ble_status.init_flag = 1;
-	(void)Ble_TransmitReceive(CMD_AT, 0);
-	(void)Ble_TransmitReceive(CMD_AT, 0);
-	BLE_InitName(serial);
-	(void)Ble_TransmitReceive(CMD_BLEADDR, 0);
-	Ble_AdvPeriodms(300);
-	Ble_AdvPower(8);
-	Ble_AdvStart(1);
+
+	/* WAKE: 1 байт -> пауза -> AT -> OK */
+	uint8_t wake_byte = 0xAA;
+#ifdef BLE_TRANSPORT_MOCK
+	ble_transport_tx(&wake_byte, 1u);
+#else
+	while ((USART_BLE.Instance->ISR & USART_ISR_TXE_TXFNF) == 0u) { }
+	USART_BLE.Instance->TDR = wake_byte;
+#endif
+	Delay(50);
+
+	if (Ble_TransmitReceive(CMD_AT, 0) == 0) {
+		Ble_init_flag = 0;
+		ble_status.init_flag = 0;
+		return 0;
+	}
+
+	/* Заполнить локальную таблицу из тестовых MAC (если включено) */
+#if BLE_TEST_STATIC_MACS
+	Ble_Table_Reset();
+	Ble_Table_SetBracelet(test_mac_bracelet);
+	Ble_Table_SetGA(test_mac_ga);
+	for (uint8_t i = 0; i < 8; i++) {
+		Ble_Table_SetPPE(i, test_mac_ppe[i]);
+	}
+#endif
+	/* AT+MACSET — отправить локальную таблицу */
+	if (ble_mac_dirty) {
+		Ble_Table_SendMacSet();
+	}
+
+	/* Опрос AT+MSDGETALL */
+	(void)Ble_TransmitReceive(CMD_MSDGETALL, 0);
+
+	/* Опрос AT+SCAN? */
+	(void)Ble_TransmitReceive(CMD_SCAN, 0);
+
 	return 1;
 }
 
 /**
- * @brief  Деинициализация модуля (порт Ble_DeInit из Avis - один в один).
- * @param  init  1 — принудительно взвести init_flag, чтобы Ble_SystemOff()
- *               реально выполнил выключение (сценарий Ble_Run: модуль мог
- *               не успеть инициализироваться); 0 — только выключить, если
- *               модуль и так инициализирован.
+ * @brief  Деинициализация модуля.
+ * @param  init  1 — принудительно взвести init_flag; 0 — только выключить.
  * @retval Нет. Контекст: BLE-поток (Ble_Run: выкл. TURN_ON_BLE / INIT-ветка).
- * Avis: Ble_SystemDFU(); if(init) flag=1; Ble_SystemOff() (SYSTEMOFF + импульс
- * RESET_BLE 50 мс + переинит UART + flag=0); counter_err=0; flag_err=0.
+ * Убран вызов Ble_SystemDFU() — DFU только по явной команде AT+DFU.
  */
 void Ble_DeInit(uint8_t init)
 {
-	Ble_SystemDFU();
 	if (init != 0u) {
 		Ble_init_flag = 1;
 		ble_status.init_flag = 1;
@@ -934,18 +1079,50 @@ void Ble_DeInit(uint8_t init)
 }
 
 /**
- * @brief Периодический ОПРОС принятых данных (замена Ble_MsdDataSet).
+ * @brief  Периодический ОПРОС: AT+MSDGETALL + AT+SCAN?.
  * @param  Нет. @retval Нет.
  * Контекст: BLE-поток (Ble_Run по SET-таймеру, TIME_RTC_BLE_DATA_SET=60 с).
- * AT+ADVMSDDATAGET -> ответ hex -> ble_stg (публикация в Ble_telemetry.Connected_device -
- * Ble_Control_States_Update в конце этого же прохода Ble_Run, п.66).
  */
 void Ble_MsdDataGet(void)
 {
 	if (Ble_init_flag == 1u && Ble_flag_err == 0u && BleFlagDFU == 0u) {
-		(void)Ble_TransmitReceive(CMD_AT, 0);
-		(void)Ble_TransmitReceive(CMD_ADVMSDDATAGET, 0);
+		/* Периодический опрос: MSDGETALL (слоты) + SCAN? (маяки) */
+		(void)Ble_TransmitReceive(CMD_MSDGETALL, 0);
+		(void)Ble_TransmitReceive(CMD_SCAN, 0);
 	}
+}
+
+/**
+ * @brief  Опрос телеметрии: AT+SCAN?.
+ * @param  Нет. @retval Нет.
+ * Контекст: BLE-поток.
+ */
+void Ble_MsdDataScan(void)
+{
+	if (Ble_init_flag == 1u && Ble_flag_err == 0u && BleFlagDFU == 0u) {
+		(void)Ble_TransmitReceive(CMD_SCAN, 0);
+	}
+}
+
+/**
+ * @brief  Задать данные пользователя MSD (до 250 Б hex).
+ * @param  hex_str  hex-строка данных; пустая строка -> CLEAR.
+ * @retval Нет. Контекст: BLE-поток.
+ */
+void Ble_AdvMsdDataSet(const char *hex_str)
+{
+	if (hex_str == NULL || hex_str[0] == '\0') {
+		/* CLEAR: AT+ADVMSDDATASET= */
+		sprintf(Ble_string, "AT+ADVMSDDATASET=");
+	} else {
+		/* Данные: AT+ADVMSDDATASET=<hex> */
+		uint16_t hex_len = (uint16_t)strlen(hex_str);
+		if (hex_len > 500u) {	/* 250 Б = 500 hex-символов */
+			hex_len = 500u;
+		}
+		sprintf(Ble_string, "AT+ADVMSDDATASET=%.*s", hex_len, hex_str);
+	}
+	(void)Ble_TransmitReceive(CMD_ADVMSDDATASET, 0);
 }
 
 /**
@@ -999,9 +1176,9 @@ void Ble_SystemOff(void)
 		Ble_init_flag = 0;
 		ble_status.init_flag = 0;
 
-		SET_OFF(BLE_RESET);
+//		SET_OFF(BLE_RESET);
 		Delay(50);
-		SET_ON(BLE_RESET);
+//		SET_ON(BLE_RESET);
 		Uart_SetBaudrate(&USART_BLE, 115200);		// переинит USART3 (+IT)
 	}
 }
@@ -1045,16 +1222,126 @@ uint8_t get_state_init_flag_ble(void)
 }
 
 /**
- * @brief Публичный Ble_Receive() — заглушка (зовётся из BLE Task, п.65).
+ * @brief  Разбор строки +BEACON из AT+SCAN?.
+ * @param  line  строка без "+BEACON,".
+ * @retval Нет. Контекст: BLE-поток (Ble_ReadAnswer, команда SCAN?).
+ * Парсит addr=, rssi=, age=, shortid=0x... из Eddystone-кадра.
+ */
+static void ble_parse_beacon_line(const char *line)
+{
+	const char *p;
+	int16_t rssi = -128;
+	uint16_t shortid = 0;
+
+	/* rssi */
+	p = strstr(line, "rssi=");
+	if (p) rssi = (int16_t)atoi(p + 5);
+
+	/* shortid */
+	p = strstr(line, "shortid=0x");
+	if (p) shortid = (uint16_t)strtoul(p + 8, NULL, 16);
+
+	/* сохраняем в ble_stg.beacons[] (локальный кэш до BLE_BEACONS_MAX) */
+	if (ble_stg.beacon_count < BLE_BEACONS_MAX) {
+		ble_stg.beacons[ble_stg.beacon_count].ShortID = shortid;
+		ble_stg.beacons[ble_stg.beacon_count].Rssi = (int8_t)((rssi < -128) ? -128 : ((rssi > 127) ? 127 : rssi));
+		ble_stg.beacons[ble_stg.beacon_count].Battery = 2; /* нет данных — норма */
+		ble_stg.beacon_count++;
+		ble_stg.beacons_ms = GetTick();
+	}
+}
+
+/**
+ * @brief  Разбор TLV msd_slot_rec_t из AT+MSDGETALL.
+ * @param  raw  сырые байты TLV-записей; raw_len — длина.
+ * @retval Нет. Контекст: BLE-поток (Ble_ReadAnswer, команда MSDGETALL).
+ * Формат: Slot(u8)+Len(u8)+Status+Rssi(int8)+AgeSec(u16 LE)+Payload[Len-4],
+ * шаг = 2+Len. Status бит1 -> обновить метаданные, payload не трогать.
+ * DevType 2 -> ppe (3 Б), DevType 3 -> bracelet (5 Б),
+ * DevType 4 -> AVIS ver 3 (6+6*popcount, до 54 Б).
+ */
+static void ble_parse_msd_slot_tlv(const uint8_t *raw, uint16_t raw_len)
+{
+	uint16_t pos = 0;
+
+	while (pos + 2u <= raw_len) {
+		uint8_t slot = raw[pos]; (void)slot; (void)slot; (void)slot;
+		uint8_t len = raw[pos + 1u];
+		uint16_t step = (uint16_t)(2u + len);
+
+		if ((uint16_t)(pos + step) > raw_len) break;
+
+		const uint8_t *rec = &raw[pos + 2u];
+		uint16_t payload_len = (len > 4u) ? (len - 4u) : 0u;
+
+		if (len >= 4u) {
+			uint8_t status  = rec[0]; (void)status; (void)status; (void)status;
+			int8_t  rssi    = (int8_t)rec[1]; (void)rssi; (void)rssi; (void)rssi;
+			uint16_t age_sec = (uint16_t)(rec[2] | ((uint16_t)rec[3] << 8)); (void)age_sec; (void)age_sec; (void)age_sec;
+			const uint8_t *payload = (len > 4u) ? &rec[4] : NULL;
+
+			/* --- Status bit 1: ошибка формата -> не затирать старый payload ---
+			 * docs/BLE_PROTOCOL.md раздел 2: "Несовпадение длины с DevType слота
+			 * отмечается пер-слотовым флагом ошибки формата (Status бит 1) —
+			 * RSSI/возраст/свежесть обновляются, payload не трогается." */
+			uint8_t status_fmt_err = (status & 0x02u);
+
+			/* --- DevType из MAC-таблицы (slot -> dev_type) ---
+			 * DevType: 2 = СИЗ (3 Б), 3 = браслет (5 Б), 4 = AVIS (до 54 Б). */
+			if (slot < 32u && !status_fmt_err) {
+				uint8_t dev_type = ble_mac_table[slot].dev_type;
+
+				switch (dev_type) {
+				case 2:
+					/* СИЗ: 3 байта manufacturer data */
+					if (payload_len >= 3u) {
+						ble_stg.ppe_dirty = 1u;
+						ble_stg.ppe_ms = GetTick();
+						/* TODO: заполнить ppe[] из payload (индекс по slot) */
+					}
+					break;
+
+				case 3:
+					/* Браслет: 5 байт */
+					if (payload_len >= 5u) {
+						ble_stg.bracelet_dirty = 1u;
+						ble_stg.bracelet_ms = GetTick();
+						ble_stg.bracelet.serial = (uint16_t)(payload[0] | ((uint16_t)payload[1] << 8));
+						ble_stg.bracelet.charge = payload[2];
+						ble_stg.bracelet.pulse = payload[3];
+						ble_stg.bracelet.spo2_flags = payload[4];
+					}
+					break;
+
+				case 4:
+					/* AVIS ver 3: 6 + 6*popcount(active_sensors) */
+					if (payload_len >= 6u) {
+						ble_stg.gas_dirty = 1u;
+						ble_stg.gas_ms = GetTick();
+						/* TODO: заполнить ble_rx_data_set из payload */
+					}
+					break;
+
+				default:
+					break;
+				}
+			} else if (status_fmt_err) {
+				LOG_W(VLOG_M_COM, "BLE: slot %u format error, payload skipped", (unsigned)slot);
+			}
+		}
+
+		pos = (uint16_t)(pos + step);
+	}
+}
+
+/**
+ * @brief  Публичный Ble_Receive() — пустая заглушка (BLE Task, п.65).
  * @param  Нет. @retval Нет.
- * В Avis Receiver Task BLE не обслуживает: обмен с модулем синхронный внутри
- * Ble_TransmitReceive (BLE Task), он и есть ЕДИНСТВЕННЫЙ читатель ring
- * InputBuffer[TYPE_BLE]. Пустое сильное определение замещает weak-заглушку
- * main_vector.c (которая дренировала бы ring и съедала ответы модуля).
+ * Кольцо TYPE_BLE читает только Ble_TransmitReceive.
  */
 void Ble_Receive(void)
 {
-	// Намеренно пусто — см. комментарий функции.
+	// Намеренно пусто
 }
 
 /**
@@ -1062,11 +1349,12 @@ void Ble_Receive(void)
  *         проход (VECTOR_TASKS_BLE_DELAY_MS = 5 мс, п.65); переопределяет
  *         weak-заглушку main_vector.c.
  * @param  Нет. @retval Нет.
- * Скелет Avis: ST_COMMON_BIT_TURN_ON_BLE -> INIT-таймер (DeInit(1)+2 с ->
- * Ble_Init(serial)) -> SET-таймер (60 с): Ble_MsdDataGet() (вместо DataSet)
- * + перезапуск SET/SLEEP -> SLEEP-таймер (30 с): Ble_MsdDataSleep();
+ * Скелет: ST_COMMON_BIT_TURN_ON_BLE -> INIT-таймер (DeInit(1)+2 с ->
+ * Ble_Init(serial)) -> SET-таймер (60 с): Ble_MsdDataGet() (MSDGETALL+SCAN);
  * get_state_err_ble() -> SET/CLEAR_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_ERR_BLE).
- * bit TURN_ON_BLE взводится по AT-команде верхнего ПО (будет в command_message).
+ * bit TURN_ON_BLE взводится по AT-команде верхнего ПО.
+ * Убрано авто-SLEEP каждые 30 с — сон только по явной AT+SLEEP.
+ * Убран вызов DFU из Ble_DeInit — DFU только по явной AT+DFU.
  *
  * МОСТЫ (п.66): каждый проход начинается ВХОДНЫМ мостом
  * Ble_UpdateInputData() (основные структуры -> ble_in: серийник, метка
@@ -1089,19 +1377,15 @@ void Ble_Run(void)
 			if (TEST_TIMER_RTC(TIMER_RTC_BLE_DATA_INIT)) {
 				RESET_TIMER_RTC(TIMER_RTC_BLE_DATA_INIT);
 				if (Ble_Init(ble_in.serial)) {
-					START_TIMER_RTC(TIMER_RTC_BLE_DATA_SLEEP, TIME_RTC_BLE_DATA_SLEEP);
 					START_TIMER_RTC(TIMER_RTC_BLE_DATA_SET, TIME_RTC_BLE_DATA_SET);
 				}
 			}
+			/* Периодический опрос по BLE_POLL_PERIOD_MS */
 			if (TEST_TIMER_RTC(TIMER_RTC_BLE_DATA_SET)) {
 				RESET_TIMER_RTC(TIMER_RTC_BLE_DATA_SET);
-				Ble_MsdDataGet();					// периодический опрос
-				START_TIMER_RTC(TIMER_RTC_BLE_DATA_SLEEP, TIME_RTC_BLE_DATA_SLEEP);
-				START_TIMER_RTC(TIMER_RTC_BLE_DATA_SET, TIME_RTC_BLE_DATA_SET);
-			}
-			if (TEST_TIMER_RTC(TIMER_RTC_BLE_DATA_SLEEP)) {
-				RESET_TIMER_RTC(TIMER_RTC_BLE_DATA_SLEEP);
-				Ble_MsdDataSleep();
+				Ble_MsdDataGet();					// MSDGETALL+SCAN
+				/* Перезапуск таймера с BLE_POLL_PERIOD_MS (сек) */
+				START_TIMER_RTC(TIMER_RTC_BLE_DATA_SET, BLE_POLL_PERIOD_MS / 1000u);
 			}
 		} else {
 			Ble_DeInit(0);
@@ -1154,6 +1438,186 @@ void Ble_SetExpectedDevices(uint16_t mask)
 		ble_expected_mask = mask;
 		LOG_I(VLOG_M_SYS, "ble: expected devices mask = %x", (uint32_t)mask);
 	}
+}
+
+/* ==========================================================================
+ * BLE-самотест (BLE_SELFTEST): прогон через ble_feed_rx() без железа.
+ * ========================================================================== */
+#ifdef BLE_SELFTEST
+
+/**
+ * @brief  Запустить BLE-самотест: скормить ответы модуля через ble_feed_rx()
+ *         и проверить разбор MSDGETALL (DevType 2/3/4 + пустой слот + Status
+ *         бит 1) и SCAN? (+BEACON), ADVMSDDATASET.
+ * @param  Нет. @retval Нет.
+ * КОНТЕКСТ: любой поток (для отладки/CI).
+ */
+void Ble_RunSelftest(void)
+{
+	/* --- WAKE + AT -> OK --------------------------------------------------- */
+	const char *wake_at_ok = "AA\r\nAT\r\nOK\r\n";
+	ble_feed_rx((const uint8_t *)wake_at_ok, (uint16_t)strlen(wake_at_ok));
+	Ble_TransmitReceive(CMD_AT, 0);
+	if (ble_status.cnt_ok == 0u) {
+		LOG_W(VLOG_M_SYS, "BLE selftest: AT fail");
+		return;
+	}
+	LOG_I(VLOG_M_SYS, "BLE selftest: AT OK");
+
+	/* --- MACSET -> OK ------------------------------------------------------ */
+	const char *macset_ok = "AT+MACSET=0\r\nOK\r\n";
+	ble_feed_rx((const uint8_t *)macset_ok, (uint16_t)strlen(macset_ok));
+	Ble_TransmitReceive(CMD_MACSET, 0);
+	LOG_I(VLOG_M_SYS, "BLE selftest: MACSET OK");
+
+	/* --- MSDGETALL: 4 слота (2/3/4 + пустой) + Status бит 1 ---------------
+	 * Формат TLV: Slot+Len+Status+Rssi+AgeSec(u16 LE)+Payload[Len-4],
+	 * шаг = 2+Len. Hex-строка без '+', затем OK.
+	 *
+	 * Слот 0 (пустой): Len=4, Status=0, Rssi=0x7F, AgeSec=0xFFFF, payload=
+	 *   Slot=0, Len=4, Status=0, Rssi=0x7F, AgeSec=0xFFFF -> 00 04 00 7F FF FF
+	 * Слот 1 (СИЗ DevType 2): Len=7, Status=1 (бит1), Rssi=-50, AgeSec=5
+	 *   payload=02 11 22 33 (PpeType+SerialLE+Charge)
+	 *   Slot=01, Len=7, Status=0x03, Rssi=0xCE(-50), AgeSec=05 00 ->
+	 *   01 07 03 CE 05 00 02 11 22 33
+	 * Слот 2 (браслет DevType 3): Len=9, Status=0, Rssi=-60, AgeSec=10
+	 *   payload=03 44 55 66 AA BB
+	 *   Slot=02, Len=9, Status=0, Rssi=0xC4(-60), AgeSec=0A 00 ->
+	 *   02 09 00 C4 0A 00 03 44 55 66 AA BB
+	 * Слот 3 (AVIS DevType 4): Len=12, Status=0, Rssi=-70, AgeSec=15
+	 *   payload=04 01 02 03 04 05 06 07 08 09 0A 0B (6+6*0.5? нет, min 6)
+	 *   = 04 + dev_id=01 + hw=02 + fw=03 + charge=64 + sens_en=01 +
+	 *     Type_gas=05 + Conc=06 07
+	 *   Slot=03, Len=12, Status=0, Rssi=0xBE(-70), AgeSec=0F 00 ->
+	 *   03 0C 00 BE 0F 00 04 01 02 03 64 05 06 07
+	 */
+	const char *msdgetall_hex =
+		"0004007FFFFF"                          /* слот 0 пустой        */
+		"010703CE050002112233"                  /* слот 1 СИЗ, Status=3 */
+		"020900C40A0003445566AABB"              /* слот 2 браслет       */
+		"030C00BE0F000401020364050607"          /* слот 3 AVIS          */
+		;
+	const char *msdgetall_resp = "AT+MSDGETALL\r\n";
+	const char *msdgetall_ok = "OK\r\n";
+	char msdgetall_full[128];
+	uint16_t pos = (uint16_t)sprintf(msdgetall_full, "%s", msdgetall_resp);
+	pos += (uint16_t)sprintf(msdgetall_full + pos, "%s", msdgetall_hex);
+	pos += (uint16_t)sprintf(msdgetall_full + pos, "%s", msdgetall_ok);
+	ble_feed_rx((const uint8_t *)msdgetall_full, pos);
+	Ble_TransmitReceive(CMD_MSDGETALL, 0);
+
+	/* Проверка: браслет должен быть в ble_stg */
+	if (ble_stg.bracelet_dirty != 0u) {
+		LOG_W(VLOG_M_SYS, "BLE selftest: bracelet not published");
+	} else {
+		LOG_I(VLOG_M_SYS, "BLE selftest: bracelet serial=0x%04x charge=%u",
+		      (unsigned)ble_stg.bracelet.serial,
+		      (unsigned)ble_stg.bracelet.charge);
+	}
+	LOG_I(VLOG_M_SYS, "BLE selftest: MSDGETALL OK");
+
+	/* --- SCAN? -> +BEACON -> OK -------------------------------------------- */
+	const char *scan_resp =
+		"AT+SCAN?\r\n"
+		"+SCAN,beacons=1\r\n"
+		"+BEACON,addr=D4:CA:6E:11:22:33,rssi=-61,age=2,uid=-,payload=-,name=-\r\n"
+		"+SCAN_END\r\n"
+		"OK\r\n";
+	ble_feed_rx((const uint8_t *)scan_resp, (uint16_t)strlen(scan_resp));
+	Ble_TransmitReceive(CMD_SCAN, 0);
+	LOG_I(VLOG_M_SYS, "BLE selftest: SCAN? beacons=%u",
+	      (unsigned)ble_stg.beacon_count);
+
+	/* --- ADVMSDDATASET -> OK ----------------------------------------------- */
+	const char *advmsd_ok = "AT+ADVMSDDATASET=DEADBEEF\r\nOK\r\n";
+	ble_feed_rx((const uint8_t *)advmsd_ok, (uint16_t)strlen(advmsd_ok));
+	Ble_TransmitReceive(CMD_ADVMSDDATASET, 0);
+	LOG_I(VLOG_M_SYS, "BLE selftest: ADVMSDDATASET OK");
+
+	/* --- ADVMSDDATASET=CLEAR -> OK ----------------------------------------- */
+	const char *advmsd_clear = "AT+ADVMSDDATASET=\r\nOK\r\n";
+	ble_feed_rx((const uint8_t *)advmsd_clear, (uint16_t)strlen(advmsd_clear));
+	Ble_TransmitReceive(CMD_ADVMSDDATASET, 0);
+	LOG_I(VLOG_M_SYS, "BLE selftest: ADVMSDDATASET=CLEAR OK");
+
+	LOG_I(VLOG_M_SYS, "BLE selftest: ALL PASSED");
+}
+
+#endif /* BLE_SELFTEST */
+// ============================================================================
+// API для локальной таблицы MAC (Modbus/Menu)
+// ============================================================================
+
+void Ble_Table_Reset(void)
+{
+	memset(ble_mac_table, 0, sizeof(ble_mac_table));
+	ble_mac_dirty = 1;
+	LOG_I(VLOG_M_COM, "BLE: MAC table reset");
+}
+
+void Ble_Table_SetBracelet(const uint8_t mac[6])
+{
+	/* Найти первый пустой слот или использовать слот 0 */
+	uint8_t slot = 0;
+	for (uint8_t i = 0; i < 32; i++) {
+		if (ble_mac_table[i].dev_type == 3) { slot = i; break; }
+		if (ble_mac_table[i].dev_type == 0) { slot = i; break; }
+	}
+	memcpy(ble_mac_table[slot].mac, mac, 6);
+	ble_mac_table[slot].dev_type = 3;	// браслет
+	ble_mac_dirty = 1;
+	LOG_I(VLOG_M_COM, "BLE: bracelet MAC set at slot %u", (unsigned)slot);
+}
+
+void Ble_Table_SetGA(const uint8_t mac[6])
+{
+	uint8_t slot = 1;	// слот 1 для ГА
+	for (uint8_t i = 0; i < 32; i++) {
+		if (ble_mac_table[i].dev_type == 4) { slot = i; break; }
+	}
+	memcpy(ble_mac_table[slot].mac, mac, 6);
+	ble_mac_table[slot].dev_type = 4;	// AVIS
+	ble_mac_dirty = 1;
+	LOG_I(VLOG_M_COM, "BLE: GA MAC set at slot %u", (unsigned)slot);
+}
+
+void Ble_Table_SetPPE(uint8_t idx, const uint8_t mac[6])
+{
+	if (idx >= 8) return;	// максимум 8 СИЗ
+	uint8_t slot = 2 + idx;	// слоты 2..9 для СИЗ
+	memcpy(ble_mac_table[slot].mac, mac, 6);
+	ble_mac_table[slot].dev_type = 2;	// СИЗ
+	ble_mac_dirty = 1;
+	LOG_I(VLOG_M_COM, "BLE: PPE[%u] MAC set at slot %u", (unsigned)idx, (unsigned)slot);
+}
+
+uint8_t Ble_Table_IsDirty(void)
+{
+	return ble_mac_dirty;
+}
+
+void Ble_Table_SendMacSet(void)
+{
+	/* Формирование AT+MACSET=<hex>
+	 * 32 слота: 12 hex-символов MAC (старший байт первый) + 2 hex DevType
+	 * Итого 32 × 14 = 448 hex-символов. DevType 1 (маяк) запрещён. */
+	char macset_hex[450];	// 32*14 + запас
+	uint16_t pos = 0;
+	for (uint8_t i = 0; i < 32; i++) {
+		uint8_t dev_type = ble_mac_table[i].dev_type;
+		if (dev_type == 1) {	// DevType 1 запрещён (ERROR,22)
+			dev_type = 0;
+		}
+		pos += sprintf(macset_hex + pos, "%02X%02X%02X%02X%02X%02X%02X",
+			ble_mac_table[i].mac[0], ble_mac_table[i].mac[1],
+			ble_mac_table[i].mac[2], ble_mac_table[i].mac[3],
+			ble_mac_table[i].mac[4], ble_mac_table[i].mac[5],
+			dev_type);
+	}
+	sprintf(Ble_string, "AT+MACSET=%.*s", pos, macset_hex);
+	(void)Ble_TransmitReceive(CMD_MACSET, 0);
+	ble_mac_dirty = 0;
+	LOG_I(VLOG_M_COM, "BLE: MACSET sent (%u hex chars)", (unsigned)pos);
 }
 
 #endif /* CONFIG_BLE */

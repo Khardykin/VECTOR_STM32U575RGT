@@ -88,19 +88,27 @@ extern "C" {
 #define BLE_RES_OK				("OK")
 #define BLE_RES_ERROR			("ERROR")
 
+// Период опроса модема (мс) — тестовое значение
+#define BLE_POLL_PERIOD_MS		(2000u)
+// При инициализации брать MAC из ручных массивов внутри Ble_vector.c
+#define BLE_TEST_STATIC_MACS		(1)
+
 // Команды AT-протокола модуля MK01 (строковый индекс = BLE_CMD_t)
 typedef enum {
-	CMD_AT = 0,				// Проверка связи
-	CMD_MODINFO,			// Запрос информации о модуле
-	CMD_ADVBLENAMESET,		// Задать имя модуля в сети
-	CMD_ADVMSDDATAGET,		// ЗАПРОС принятых данных (ответ - пакет протокола v1)
-	CMD_ADVSTART,			// Включить/выключить рекламу
-	CMD_ADVPERIODMS,		// Период рекламы, мс
-	CMD_ADVPOWER,			// Мощность рекламы
-	CMD_SLEEP,				// Сон модуля
-	CMD_SYSTEMOFF,			// Выключение модуля
-	CMD_DFU,				// Режим прошивки модуля
-	CMD_BLEADDR,			// Запрос MAC-адреса модуля
+	CMD_AT = 0,
+	CMD_MACSET,
+	CMD_MSDGETALL,
+	CMD_SCAN,
+	CMD_ADVMSDDATASET,
+	CMD_ADVSTART,
+	CMD_ADVSTOP,
+	CMD_ADVPERIODMS,
+	CMD_ADVPOWER,
+	CMD_SLEEP,
+	CMD_SYSTEMOFF,
+	CMD_DFU,
+	CMD_BLEADDR,
+	CMD_ADVBLENAMESET,
 	CMD_COUNT,
 	CMD_UNKNOWN
 } BLE_CMD_t;
@@ -273,26 +281,37 @@ typedef struct {
 } ble_status_t;
 extern ble_status_t ble_status;
 
-// --- API (повторяет Ble_mk01.h; DatSet заменён на DatGet) ------------------
+// --- API -------------------------------------------------------------------
 extern uint8_t Ble_Init(uint32_t serial);
 extern void Ble_DeInit(uint8_t init);
-extern void Ble_MsdDataGet(void);		// периодический опрос принятых данных
-extern void Ble_MsdDataSleep(void);
+extern void Ble_MsdDataGet(void);		// периодический опрос MSDGETALL+SCAN
+extern void Ble_MsdDataScan(void);		// отдельный опрос SCAN?
+extern void Ble_AdvMsdDataSet(const char *hex_str);	// данные MSD (пусто -> CLEAR)
 extern void Ble_AdvStart(uint8_t data);
+extern void Ble_AdvStop(uint8_t data);
 extern void Ble_AdvPeriodms(uint16_t data);
 extern void Ble_AdvPower(uint8_t data);
 extern void Ble_SystemOff(void);
-extern void Ble_SystemDFU(void);
 extern void SetBleFlagDFU(uint8_t data);
 extern uint8_t get_state_err_ble(void);
 extern uint8_t get_state_init_flag_ble(void);
-extern void BLE_InitName(uint32_t serial);
 
 // Публичная заглушка для BLE Task (ring TYPE_BLE читает только
 // Ble_TransmitReceive - см. комментарий файла).
 extern void Ble_Receive(void);
 // Периодика из BLE Task (переопределяет weak из main_vector.c).
 extern void Ble_Run(void);
+
+// --- Mock-транспорт для тестов (BLE_TRANSPORT_MOCK) ------------------------
+// Подменить UART-приём: скормить модулю ответ «как с эфира».
+#ifdef BLE_TRANSPORT_MOCK
+extern void ble_feed_rx(const uint8_t *data, uint16_t len);
+#endif
+
+// --- BLE-самотест (BLE_SELFTEST) -------------------------------------------
+#ifdef BLE_SELFTEST
+extern void Ble_RunSelftest(void);
+#endif
 
 // --- Мосты с основными структурами (п.66, симметрично LoRa п.63/65) ---------
 // ВХОДНОЙ: единственное чтение основных структур в модуль - серийник
@@ -317,6 +336,14 @@ extern void Ble_Control_States_Update(void);
 // КОНТЕКСТ: любой поток (только чтение/запись одного uint16_t).
 extern uint16_t Ble_ExpectedDevices(void);
 extern void Ble_SetExpectedDevices(uint16_t mask);
+
+// --- API для локальной таблицы MAC (Modbus/Menu пишут сюда, без UART) ---
+extern void Ble_Table_Reset(void);
+extern void Ble_Table_SetBracelet(const uint8_t mac[6]);
+extern void Ble_Table_SetGA(const uint8_t mac[6]);
+extern void Ble_Table_SetPPE(uint8_t idx, const uint8_t mac[6]);
+extern uint8_t Ble_Table_IsDirty(void);
+extern void Ble_Table_SendMacSet(void);
 
 #endif /* CONFIG_BLE */
 
