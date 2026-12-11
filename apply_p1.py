@@ -1,84 +1,97 @@
 #!/usr/bin/env python3
-"""
-apply_p2.py — Патч для исправления ошибок компиляции в модуле BLE (Ble_vector.h / Ble_vector.c)
-Исправляет:
-1. Отсутствие констант CMD_BLEADDR и CMD_ADVBLENAMESET в enum.
-2. Отсутствие строк в str_BLE_CMD[].
-3. Ошибки 'implicit declaration' и 'static declaration follows non-static' (добавлены прототипы).
-4. Ошибки с отбрасыванием 'const' и 'unused variable' warnings.
-"""
-
-import os
-import sys
-
-def patch_file(path, replacements):
-    if not os.path.exists(path):
-        print(f"[ERROR] Файл не найден: {path}")
-        sys.exit(1)
-
-    with open(path, "r", encoding="utf-8") as f:
-        content = f.read()
-
-    original = content
-    for old, new in replacements:
-        if old not in content:
-            print(f"[WARN] Паттерн не найден в {os.path.basename(path)}, пропускаем (возможно уже применено):")
-            print(f"  '{old[:60]}...'")
-            continue
-        content = content.replace(old, new)
-        print(f"[OK] Применен патч в {os.path.basename(path)}: '{old[:60]}...'")
-
-    if content == original:
-        print(f"[SKIP] Файл {os.path.basename(path)} не изменился.")
-    else:
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(content)
-        print(f"[SAVED] {path}")
-
-if __name__ == "__main__":
-    # --- Патч Ble_vector.h ---
-    h_path = "Core/VectorLib/Inc/Ble_vector.h"
-    h_replacements = [
-        (
-            "	CMD_DFU,\n	CMD_COUNT,",
-            "	CMD_DFU,\n	CMD_BLEADDR,\n	CMD_ADVBLENAMESET,\n	CMD_COUNT,"
-        )
-    ]
-    patch_file(h_path, h_replacements)
-
-    # --- Патч Ble_vector.c ---
-    c_path = "Core/VectorLib/Src/Ble_vector.c"
-    
-    # 1. Добавление строк в str_BLE_CMD
-    str_cmd_old = """		"AT+DFU",				// Режим прошивки модуля
-};"""
-    str_cmd_new = """		"AT+DFU",				// Режим прошивки модуля
-		"AT+BLEADDR?",			// Запрос MAC-адреса
-		"AT+ADVBLENAMESET=",	// Задать имя сети
-};"""
-
-    # 2. Добавление прототипов (forward declarations)
-    # Ищем место сразу после объявления буфера
-    fwd_old = """static buffer_uart_ble_t buffer_uart_ble = {{0}, 0, 0};"""
-    fwd_new = """static buffer_uart_ble_t buffer_uart_ble = {{0}, 0, 0};
-
-static void ble_parse_msd_slot_tlv(const uint8_t *raw, uint16_t raw_len);
-static void ble_parse_beacon_line(const char *line);
-static void Ble_ParsePacket(const uint8_t *raw, uint16_t len);
-"""
-
-    # 3. Исправление const и неиспользуемых переменных
-    const_replacements = [
-        ("		uint8_t *rec = &raw[pos + 2u];", "		const uint8_t *rec = &raw[pos + 2u];"),
-        ("			uint8_t *payload = (len > 4u) ? &rec[4] : NULL;", "			const uint8_t *payload = (len > 4u) ? &rec[4] : NULL;"),
-        ("		uint8_t slot = raw[pos];", "		uint8_t slot = raw[pos]; (void)slot;"),
-        ("			uint8_t status  = rec[0];", "			uint8_t status  = rec[0]; (void)status;"),
-        ("			int8_t  rssi    = (int8_t)rec[1];", "			int8_t  rssi    = (int8_t)rec[1]; (void)rssi;"),
-        ("			uint16_t age_sec = (uint16_t)(rec[2] | ((uint16_t)rec[3] << 8));", "			uint16_t age_sec = (uint16_t)(rec[2] | ((uint16_t)rec[3] << 8)); (void)age_sec;"),
-        ("static uint16_t ble_rx_raw_len = 0;", "// static uint16_t ble_rx_raw_len = 0;")
-    ]
-
-    c_replacements = [(str_cmd_old, str_cmd_new), (fwd_old, fwd_new)] + const_replacements
-    patch_file(c_path, c_replacements)
-
-    print("\nГотово! Теперь попробуйте собрать проект (Build).")
+# apply_p21.py - ble_apply_pulse_payload для CMD_PULSEDATA (симметрично gas)
+import re, sys
+C="Core/VectorLib/Src/Ble_vector.c"
+def L(*a): return "\n".join(a)+"\n"
+def fn_span(src,sig):
+    pat=re.escape(sig).replace(r"\ ", r"\s*").replace(",", r",\s*")
+    m=re.search(pat+r"\s*\{",src)
+    if not m: return None
+    i=m.start(); j=src.index("{",i); d=0; k=j
+    while True:
+        ch=src[k]
+        if ch=="{": d+=1
+        elif ch=="}":
+            d-=1
+            if d==0: break
+        k+=1
+    return i,k+1
+def strip_code(s):
+    out=[];i=0;n=len(s)
+    while i<n:
+        if s.startswith("/*",i):
+            j=s.find("*/",i+2); i=n if j<0 else j+2; continue
+        if s.startswith("//",i):
+            j=s.find("\n",i); i=n if j<0 else j; continue
+        if s[i] in "\"'":
+            q=s[i];i+=1
+            while i<n and s[i]!=q:
+                if s[i]=="\\": i+=1
+                i+=1
+            i+=1; continue
+        out.append(s[i]);i+=1
+    return "".join(out)
+PULSE=L(
+'static void ble_apply_pulse_payload(const uint8_t *p, uint16_t len)',
+'{',
+'\tif (len < 5u) { return; }',
+'\tble_state.stg.bracelet.serial = (uint16_t)(p[0] | ((uint16_t)p[1] << 8));',
+'\tble_state.stg.bracelet.charge = p[2];',
+'\tble_state.stg.bracelet.pulse = p[3];',
+'\tble_state.stg.bracelet.spo2_flags = p[4];',
+'\tble_state.stg.bracelet_ms = GetTick();',
+'\tble_state.stg.bracelet_dirty = 1u;',
+'\tble_state.status.cnt_datasets++;',
+'}')
+DEV=L(
+'static void ble_parse_devdata(BLE_CMD_t cmd)',
+'{',
+'\tconst char *s = (const char *)ble_state.buffer_uart.receive;',
+'\tuint8_t adv[256];',
+'\tuint16_t advlen = 0;',
+'\tconst char *p = strstr(s, "data=");',
+'\twhile ((p != NULL) && (advlen < sizeof(adv))) {',
+'\t\tp += 5;',
+"\t\twhile ((p[0] != 0) && (p[0] != '\\r') && (p[0] != '\\n') && (advlen < sizeof(adv))) {",
+'\t\t\tuint8_t hi = ble_hexval(p[0]);',
+'\t\t\tuint8_t lo = (p[1] != 0) ? ble_hexval(p[1]) : 0xFF;',
+'\t\t\tif ((hi == 0xFF) || (lo == 0xFF)) { break; }',
+'\t\t\tadv[advlen++] = (uint8_t)((hi << 4) | lo);',
+'\t\t\tp += 2;',
+'\t\t}',
+'\t\tp = strstr(p, "data=");',
+'\t}',
+'\tuint16_t i = 0;',
+'\tconst uint8_t *pay = NULL;',
+'\tuint16_t paylen = 0;',
+'\twhile ((uint16_t)(i + 1) < advlen) {',
+'\t\tuint8_t l = adv[i];',
+'\t\tuint8_t t = adv[i + 1];',
+'\t\tif ((t == 0xFF) && (l >= 3)) { pay = &adv[i + 4]; paylen = (uint16_t)(l - 3); break; }',
+'\t\ti = (uint16_t)(i + l + 1);',
+'\t}',
+'\tif (pay == NULL) { return; }',
+'\tif (cmd == CMD_PULSEDATA) {',
+'\t\tble_apply_pulse_payload(pay, paylen);',
+'\t} else if (cmd == CMD_GASDATA) {',
+'\t\tble_apply_gas_payload(pay, paylen);',
+'\t}',
+'}')
+def main():
+    c=open(C,encoding="utf-8").read()
+    # helper + prototype
+    if "ble_apply_pulse_payload" not in c:
+        c=c.replace("static void ble_apply_gas_payload(const uint8_t *p, uint16_t len);",
+                    "static void ble_apply_gas_payload(const uint8_t *p, uint16_t len);\nstatic void ble_apply_pulse_payload(const uint8_t *p, uint16_t len);",1)
+        sp=fn_span(c,"static void ble_apply_gas_payload(const uint8_t *p, uint16_t len)")
+        if sp is None: print("[ABORT] gas helper not found"); sys.exit(1)
+        a,b=sp; c=c[:b]+"\n"+PULSE+c[b:]
+    # devdata -> call helpers
+    sp=fn_span(c,"static void ble_parse_devdata(BLE_CMD_t cmd)")
+    if sp is None: print("[ABORT] devdata not found"); sys.exit(1)
+    a,b=sp; c=c[:a]+DEV+c[b:]
+    t=strip_code(c)
+    if t.count("{")!=t.count("}") or t.count("(")!=t.count(")"): print("[ABORT] brace imbalance"); sys.exit(1)
+    open(C,"w",encoding="utf-8").write(c)
+    print("[OK] p21 applied: ble_apply_pulse_payload + вызов из CMD_PULSEDATA")
+if __name__=="__main__": main()

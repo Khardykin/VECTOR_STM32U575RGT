@@ -322,6 +322,7 @@ typedef struct
 	uint16_t	ShortID;	// короткий ID маяка из рекламы (minor/instance)
 	int8_t		Rssi;		// уровень сигнала, дБм
 	uint8_t		Battery;	// заряд маяка: 0 разряжен, 1 предупреждение, 2 норма
+	uint8_t		age;	// возраст маяка из SCAN age=
 } __attribute__ ((__packed__)) ble_beacon_t;	// 4 байта = ble_beacon_t LoRa v4
 
 typedef struct
@@ -418,7 +419,7 @@ typedef struct//
    MSDGET, Mirax-Ble-protocol-v1 п.5) DevType ДРУГОЙ: 1 маяк, 2 СИЗ,
    3 браслет, 4 AVIS. Конвертация - при сборке MACSET/разборе MSDGET.
    Пустой слот = MAC из нулей (тип при этом не значим).                       */
-#define SNS_BLE_COUNT	(BLE_BEACONS_MAX + BLE_PPE_MAX + 2u)	/* 26 */
+#define SNS_BLE_COUNT (BLE_BEACONS_MAX + BLE_PPE_MAX + 2u)	/*  */
 
 /* Одна запись таблицы фильтра: MAC + тип, 7 байт (кратно 1).
    type - uint8_t, а НЕ enum: enum в этом проекте занимает 4 байта RAM и

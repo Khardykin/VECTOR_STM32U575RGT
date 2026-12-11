@@ -97,7 +97,6 @@ extern "C" {
 typedef enum {
 	CMD_AT = 0,
 	CMD_MACSET,
-	CMD_MSDGETALL,
 	CMD_SCAN,
 	CMD_ADVMSDDATASET,
 	CMD_ADVSTART,
@@ -109,6 +108,12 @@ typedef enum {
 	CMD_DFU,
 	CMD_BLEADDR,
 	CMD_ADVBLENAMESET,
+	CMD_NID,
+	CMD_PPEMAC,
+	CMD_PULSEMAC,
+	CMD_GASMAC,
+	CMD_PULSEDATA,
+	CMD_GASDATA,
 	CMD_COUNT,
 	CMD_UNKNOWN
 } BLE_CMD_t;
@@ -253,14 +258,9 @@ typedef struct __attribute__((packed))
 // Строки команд модуля MK01
 extern const char *str_BLE_CMD[];
 // MAC-адрес своего модуля (ответ на BLEADDR?)
-extern uint8_t MACAddrBle[6];
 // Информация о модуле (ответ на MODINFO?)
-extern uint8_t ModInfo[40];
 // Данные, принятые последним успешным опросом ADVMSDDATAGET (сырьё пакета AVIS)
-extern str_ble_data_set_t ble_rx_data_set;
 // Флаг режима прошивки модуля (DFU)
-extern uint8_t BleFlagDFU;
-
 // Состояние BLE-подсистемы (диагностика/отладка, поле "ble" в tasks_status)
 typedef struct {
 	uint32_t cnt_tx;			// отправлено AT-команд (Ble_TransmitReceive)
@@ -279,7 +279,100 @@ typedef struct {
 	uint8_t  last_rx_len;		// длина последнего сырого ответа
 	uint8_t  last_rx[32];		// последний сырой ответ (диагностика, ASCII)
 } ble_status_t;
-extern ble_status_t ble_status;
+
+// --- Служебные структуры модуля (перенесены из Ble_vector.c) ----------------
+// ВАЖНО: объявлены ПОСЛЕ протокольных типов (str_ble_data_set_t,
+// ble_pkt_subdev_t, ble_status_t), на которые они опираются.
+#define BLE_MAX_INFO_LINES  (8u)
+#define BLE_HEX_STR_SIZE    (2048u)
+
+// Буфер одного ответа модуля (4096 = полный AT+MSDGETALL hex-образ).
+typedef struct {
+	uint8_t receive[4096];
+	uint8_t check;
+	uint16_t len;
+} buffer_uart_ble_t;
+
+// Результат построчного CRLF-разбора ответа модуля.
+typedef struct {
+	uint8_t  info_lines[BLE_MAX_INFO_LINES][80];
+	uint8_t  info_count;
+	uint8_t  hex_str[BLE_HEX_STR_SIZE];
+	uint16_t hex_len;
+	uint8_t  got_ok;
+	uint8_t  got_error;
+	uint8_t  error_code;
+} ble_parse_result_t;
+
+// Входной мост (снимок основных структур, читает Ble_UpdateInputData).
+typedef struct {
+	uint32_t serial;
+	uint8_t  label;
+	uint8_t  turn_on;
+} ble_input_t;
+
+// Браслет (DevType 3): 5 байт manufacturer data.
+typedef struct __attribute__((packed)) {
+	uint16_t serial;
+	uint8_t  charge;
+	uint8_t  pulse;
+	uint8_t  spo2_flags;
+} ble_bracelet_t;
+
+// Промежуточное хранилище принятых данных (писатель - только BLE-поток).
+typedef struct {
+	uint8_t  gas_dirty;
+	uint32_t gas_ms;
+	ble_pkt_subdev_t subdev;
+	uint16_t subdev_len;
+	uint8_t  subdev_dirty;
+	uint32_t subdev_ms;
+	uint16_t gas_serial;
+	ble_beacon_t beacons[BLE_BEACONS_MAX];
+	uint8_t  beacon_count;
+	uint8_t  beacons_dirty;
+	uint32_t beacons_ms;
+	ble_ppe_item_t ppe[BLE_PPE_MAX];
+	uint8_t  ppe_count;
+	uint8_t  ppe_dirty;
+	uint32_t ppe_ms;
+	ble_bracelet_t bracelet;
+	uint8_t  bracelet_dirty;
+	uint32_t bracelet_ms;
+	uint32_t ppe_seen_ms[BLE_PPE_MAX];
+	uint32_t beacon_seen_ms[BLE_BEACONS_MAX];
+} ble_stage_t;
+
+// Единая структура состояния BLE-модуля (бывшие разрозненные глобалы).
+typedef struct {
+	uint8_t mac_addr[6];                    // было MACAddrBle
+	uint8_t mod_info[40];                   // было ModInfo
+	str_ble_data_set_t rx_data_set;         // было ble_rx_data_set
+	uint8_t flag_dfu;                       // было BleFlagDFU
+	ble_status_t status;                    // было ble_status
+	uint8_t init_flag;                      // было Ble_init_flag
+	uint8_t flag_err;                       // было Ble_flag_err
+	uint8_t counter_err;                    // было Ble_counter_err
+	char string[512];                        // было Ble_string
+	uint8_t rx_raw[BLE_DATA_SET_MAX_SIZE];  // было ble_rx_raw
+	buffer_uart_ble_t buffer_uart;          // было buffer_uart_ble
+	ble_input_t input;                      // было ble_in
+	ble_stage_t stg;                        // было ble_stg
+	ble_parse_result_t parse_res;           // было ble_parse_res
+	uint8_t mac_missing;                    // info: биты ALERT_DEV_EXPECT_* без MAC
+	uint8_t reg_gas;
+	uint8_t reg_bracelet;
+	uint8_t reg_ppe;
+} ble_state_t;
+
+extern ble_state_t ble_state;
+
+// Совместимость со старыми именами глобалов (внешние модули).
+#define ble_status      (ble_state.status)
+#define MACAddrBle      (ble_state.mac_addr)
+#define ModInfo         (ble_state.mod_info)
+#define ble_rx_data_set (ble_state.rx_data_set)
+#define BleFlagDFU      (ble_state.flag_dfu)
 
 // --- API -------------------------------------------------------------------
 extern uint8_t Ble_Init(uint32_t serial);
@@ -335,10 +428,17 @@ extern void Ble_Control_States_Update(void);
 // объединяет её по ИЛИ с Config_common.Devices_Expected (ручная маска).
 // КОНТЕКСТ: любой поток (только чтение/запись одного uint16_t).
 extern uint16_t Ble_ExpectedDevices(void);
+extern uint8_t Ble_GetMacMissingMask(void);
 extern void Ble_SetExpectedDevices(uint16_t mask);
 
 // --- API для локальной таблицы MAC (Modbus/Menu пишут сюда, без UART) ---
 extern void Ble_Table_Reset(void);
+extern void Ble_Table_Commit(void);
+
+// --- Маяки: управление namespace (AT+NID) ---
+extern void Ble_Beacon_SetNamespace(uint8_t idx, const char *namespace);
+extern void Ble_Beacon_ClearNamespace(uint8_t idx);
+extern void Ble_Table_LoadFromConfig(void);
 extern void Ble_Table_SetBracelet(const uint8_t mac[6]);
 extern void Ble_Table_SetGA(const uint8_t mac[6]);
 extern void Ble_Table_SetPPE(uint8_t idx, const uint8_t mac[6]);
