@@ -119,25 +119,9 @@ typedef enum {
 } BLE_CMD_t;
 
 //===========================================================================================================================
-// ПРОТОКОЛ ДАННЫХ v1 (docs/Mirax-Ble-protocol-v1.md)
-// Header каждого пакета: биты 7..4 = тип (BLE_PKT_*), биты 3..0 = версия.
-// Пакет Avis (str_ble_data_set_t) начинается с байта data_struct_ver: тип 0
-// (GAS_LEGACY). ВЕРСИЯ 3 = канал 6 байт (Setting_channel u16, решение автора,
-// п.65); версия 2 (5 байт/канал) - старые приборы AVIS, принимается как есть.
-//===========================================================================================================================
 #define BLE_PROTO_VER			(1u)	// версия протокола v1 (нижний nibble Header)
 
-typedef enum {
-	BLE_PKT_GAS_LEGACY = 0,		// пакет Avis v2 (str_ble_data_set_t, байт 0x02)
-	BLE_PKT_BEACONS    = 1,		// список видимых маяков (модуль -> MCU), Header 0x11
-	BLE_PKT_PPE        = 2,		// список видимых СИЗ (модуль -> MCU), Header 0x21
-	BLE_PKT_SUBDEV     = 3,		// расширенный пакет под-устройства (с серийником), Header 0x31
-	BLE_PKT_BEACON_ADV = 4,		// реклама ОДНОГО маяка (маяк -> модуль), Header 0x41
-	BLE_PKT_PPE_ADV    = 5,		// реклама ОДНОЙ метки СИЗ (метка -> модуль), Header 0x51
-	BLE_PKT_AGG        = 15		// агрегат: BlockMask + блоки (всё одним пакетом), Header 0xF1
-} BLE_PKT_TYPE;
 
-#define BLE_PKT_HEADER(type)	((uint8_t)(((type) << 4) | BLE_PROTO_VER))
 
 #define COUNT_CHAN_BLE			(7u)	// каналов в газовом пакете (как COUNT_CHAN_BLE в Avis)
 
@@ -178,16 +162,6 @@ typedef struct __attribute__((packed)) str_ble_data_set_t
 #define SIZE_STR_BLE_DATA_SET_HDR	(6u)	// шапка пакета AVIS (без каналов)
 #define SIZE_BLE_SENSOR_REC_V3		(6u)	// канал ver 3 (Setting_channel u16)
 #define SIZE_BLE_SENSOR_REC_V2		(5u)	// канал ver 2 legacy (Setting_channel u8)
-
-// Пакет BEACONS (модуль -> MCU): список маяков, отфильтрованных по нашему
-// UUID. Запись ble_beacon_t (shared_types.h) = 4 байта и БАЙТ-В-БАЙТ совпадает
-// с ble_beacon_t LoRa v4 п.4.7 (ShortID u16 LE + Rssi i8 + Battery u8).
-typedef struct __attribute__((packed))
-{
-	uint8_t Header;					// 0x11 = BLE_PKT_HEADER(BLE_PKT_BEACONS)
-	uint8_t Count;					// число маяков в пакете (<= BLE_BEACONS_MAX)
-	ble_beacon_t Beacons[BLE_BEACONS_MAX];
-} ble_pkt_beacons_t;
 
 // Реклама ОДНОГО маяка (маяк -> модуль, в manufacturer data): наш общий UUID
 // (фильтр модуля) + этот пакет. ShortID зашит при монтаже, RSSI добавляет
@@ -245,9 +219,6 @@ typedef struct __attribute__((packed))
 // автора). BlockMask: бит0 = GAS (str_ble_data_set_t ЦЕЛИКОМ, до 48 байт),
 // бит1 = BEACONS (Count + 4×Count, БЕЗ байта Header), бит2 = PPE
 // (Count + 6×Count, БЕЗ байта Header). Блоки по возрастанию битов.
-#define BLE_AGG_BLOCK_GAS		(1u << 0)
-#define BLE_AGG_BLOCK_BEACONS	(1u << 1)
-#define BLE_AGG_BLOCK_PPE		(1u << 2)
 typedef struct __attribute__((packed))
 {
 	uint8_t Header;					// 0xF1 = BLE_PKT_HEADER(BLE_PKT_AGG)
@@ -323,10 +294,6 @@ typedef struct __attribute__((packed)) {
 typedef struct {
 	uint8_t  gas_dirty;
 	uint32_t gas_ms;
-	ble_pkt_subdev_t subdev;
-	uint16_t subdev_len;
-	uint8_t  subdev_dirty;
-	uint32_t subdev_ms;
 	uint16_t gas_serial;
 	ble_beacon_t beacons[BLE_BEACONS_MAX];
 	uint8_t  beacon_count;

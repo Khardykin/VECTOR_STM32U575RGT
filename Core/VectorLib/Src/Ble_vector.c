@@ -72,6 +72,7 @@ static void ble_sync_gas(void);
 static void ble_sync_pulse(void);
 static void ble_sync_ppe(void);
 static void ble_sync_all(void);
+static void Ble_Beacon_LoadFromConfig(void);
 
 /* --- Транспортировка (вынесена из Ble_TransmitReceive / Ble_ReadAnswer) ---
  * В релизе — прямой доступ к USART/InputBuffer; под BLE_TRANSPORT_MOCK —
@@ -526,27 +527,28 @@ static uint8_t Ble_TransmitReceive(BLE_CMD_t command, uint16_t data)
 	tasks_status.mod[TASK_MOD_BLE].last_run_ms = GetTick();
 
 	// Сборка строки команды.
-	switch (command) {
+		switch (command) {
 	case CMD_ADVMSDDATASET:
-		// hex-данные пользователя (до 250 Б = 500 символов)
-		cmd_len = (uint8_t)strlen(ble_state.string);
+	case CMD_MACSET:
+	case CMD_PPEMAC:
+	case CMD_PULSEMAC:
+	case CMD_GASMAC:
+	case CMD_NID:
+		cmd_len = (uint16_t)strlen(ble_state.string);
 		break;
 	case CMD_ADVSTART:
 	case CMD_ADVSTOP:
-		cmd_len = (uint8_t)sprintf(ble_state.string, "%s%d", str_BLE_CMD[command], data);
-		break;
 	case CMD_ADVPERIODMS:
 	case CMD_ADVPOWER:
 	case CMD_PULSEDATA:
 	case CMD_GASDATA:
-		cmd_len = (uint8_t)sprintf(ble_state.string, "%s%d", str_BLE_CMD[command], data);
+		cmd_len = (uint16_t)sprintf(ble_state.string, "%s%d", str_BLE_CMD[command], data);
 		break;
-	case CMD_MACSET:
-		// MACSET=<N>,<mac>,<t>[,…] — строка уже собрана в ble_state.string
-		cmd_len = (uint8_t)strlen(ble_state.string);
+	default:
+		cmd_len = (uint16_t)sprintf(ble_state.string, "%s", str_BLE_CMD[command]);
 		break;
-	case CMD_AT:
 	}
+
 
 	do {
 		repeat++;
@@ -750,6 +752,7 @@ uint8_t Ble_Init(uint32_t serial)
 	Ble_Table_Commit();
 	Ble_Table_SendMacSet();
 	ble_sync_all();
+	Ble_Beacon_LoadFromConfig();
 	ble_dirty_gas = ble_dirty_pulse = ble_dirty_ppe = 0;
 	(void)Ble_TransmitReceive(CMD_SCAN, 0);
 	(void)Ble_TransmitReceive(CMD_PULSEDATA, 0);
@@ -1442,7 +1445,7 @@ void Ble_Table_SendMacSet(void)
 
 static void Ble_Beacon_LoadFromConfig(void)
 {
-	for (uint8_t i = 0; i < BLE_BEACONS_MAX; i++) {
+	for (uint8_t i = 0; i < SNS_BLE_NID_MAX; i++) {
 		if (Sns_Cfg_struct.Config_ble.beacon[i].valid != 0u) {
 			char hex[21];
 			for (uint8_t j = 0; j < 10; j++) {
