@@ -71,6 +71,11 @@ extern "C" {
 #if CONFIG_BLE
 #include "shared_types.h"    /* ble_beacon_t/ble_ppe_item_t/BLE_TELEMETRY  */
 
+// BLE типы данных (используются внутри библиотеки)
+
+
+
+
 #define BLE_TRANSMIT_REPEAT		(4)			// Количество попыток отправить пакет
 #define BLE_ERROR_DATA_REPEAT	(3)			// Допустимое количество серий с ошибками
 
@@ -87,6 +92,13 @@ extern "C" {
 // «OK» или «ERROR»). Ищутся strstr() в Ble_ReadAnswer - см. BLE_RES_*.
 #define BLE_RES_OK				("OK")
 #define BLE_RES_ERROR			("ERROR")
+
+// Маска ожидаемых устройств комплекта (используется в mac_missing).
+// Биты: BLE_DEV_EXPECT_PPE/GAS/BRACELET — библиотеку BLE, Alert берёт
+// готовое и SET/CLEAR ALERT_* биты без TTL-логики.
+#define BLE_DEV_EXPECT_PPE       (0x0001u)
+#define BLE_DEV_EXPECT_GAS       (0x0002u)
+#define BLE_DEV_EXPECT_BRACELET  (0x0004u)
 
 // Период опроса модема (мс) — тестовое значение
 #define BLE_POLL_PERIOD_MS		(2000u)
@@ -120,10 +132,7 @@ typedef enum {
 
 //===========================================================================================================================
 #define BLE_PROTO_VER			(1u)	// версия протокола v1 (нижний nibble Header)
-
-
-
-#define COUNT_CHAN_BLE			(7u)	// каналов в газовом пакете (как COUNT_CHAN_BLE в Avis)
+#define COUNT_CHAN_BLE			(COUNT_CHAN)	// каналов в газовом пакете (как COUNT_CHAN_BLE в Avis)
 
 // Один канал газового пакета - 6 БАЙТ (решение автора, PLAN п.65): как
 // sensor_data_t Avis (код газа + концентрация LE + состояние), НО установки
@@ -133,98 +142,51 @@ typedef enum {
 // по-прежнему принимает (Ble_ParsePacket): Setting = младший байт.
 typedef struct
 {
-	uint8_t Type_gas;			// Код типа газа/канала (num_formula_gas отправителя)
-	uint8_t Concentration[2];	// Концентрация LE (единицы отправителя: он уже
-								//  применил Discreteness*conversion_factor_rf)
-	uint8_t State_channel;		// Статус канала отправителя (StateErr & 0x7F)
-	uint16_t Setting_channel;	// Установки канала LE: DEVICE_SETTING_CHAN + MEASURE_* (shared_types.h)
+	uint8_t           	channel;
+	uint32_t	        Setting;
+	uint16_t			num_formula_gas;
+	uint32_t            StateErr;
+	float               ConcentrationVal;
 } ble_sensor_data_t;			// 6 байт
 
 // Пакет под-устройства AVIS (наследник str_ble_data_set_t Avis): шапка 6 байт
-// (версия, id, версии железа/ПО, заряд, маска каналов) + 6 байт на канал
-// (Setting_channel u16 - п.65). Максимум 6 + 6*7 = 48 байт; отправитель
-// передаёт 6 + 6*popcount(sensors_enabled). Первый байт = Header v1-стиля
+// (версия, id, версии железа/ПО, заряд) + 6 байт на канал.
+// Каждый канал содержит номер канала (байт 0 записи) + данные.
+// Отправитель передаёт только включённые каналы — трекер раскладывает
+// по индексам Sensor[channel_num]. Первый байт = Header v1-стиля
 // (тип 0 GAS_LEGACY): 0x03 = текущий формат; 0x02 = legacy 5 байт/канал
 // (старые приборы AVIS - разбираются отдельной веткой Ble_ParsePacket).
 typedef struct __attribute__((packed)) str_ble_data_set_t
 {
-	uint8_t data_struct_ver;	// = 3 (BLE_DATA_STRUCT_VER); 2 = legacy (5 байт/канал)
-	uint8_t dev_id;				// идентификатор модели отправителя (DIVICE_ID_BLE Avis)
-	uint8_t dev_hw_ver;			// версия железа отправителя
-	uint8_t dev_fw_ver;			// версия ПО отправителя
-	uint8_t charge;				// заряд батареи отправителя, %
-	uint8_t sensors_enabled:5;	// битовая маска включённых каналов (бит0 = канал0)
-	uint8_t rfu:3;				// резерв
-	ble_sensor_data_t sensors[COUNT_CHAN_BLE];
+	uint8_t             data_struct_ver;   // версия формата пакета
+	uint16_t            dev_id;            // номер модели
+	uint16_t            battery_charge_percent; // заряд %
+	uint16_t            HardwareVersion;   // версия железа
+	uint16_t            FirmwareVersion;   // версия прошивки
+	uint32_t            State;             // состояние
+	uint32_t            StateErr;          // ошибки
+	ble_sensor_data_t	Sensor[COUNT_CHAN_BLE];
 } str_ble_data_set_t;
 
 #define BLE_DATA_STRUCT_VER			(3u)	// текущая версия пакета AVIS (Setting u16, п.65)
-#define SIZE_STR_BLE_DATA_SET_HDR	(6u)	// шапка пакета AVIS (без каналов)
+#define SIZE_STR_BLE_DATA_SET_HDR	(9u)	// шапка пакета AVIS (без каналов): ver+dev_id+charge+HW_ver+FW_ver
 #define SIZE_BLE_SENSOR_REC_V3		(6u)	// канал ver 3 (Setting_channel u16)
 #define SIZE_BLE_SENSOR_REC_V2		(5u)	// канал ver 2 legacy (Setting_channel u8)
+#define NOCHAN						(0xAAu)	// канал не присутствует
 
-// Реклама ОДНОГО маяка (маяк -> модуль, в manufacturer data): наш общий UUID
-// (фильтр модуля) + этот пакет. ShortID зашит при монтаже, RSSI добавляет
-// модуль-приёмник (в список BEACONS).
-typedef struct __attribute__((packed))
-{
-	uint8_t  Header;				// 0x41 = BLE_PKT_HEADER(BLE_PKT_BEACON_ADV)
-	uint16_t ShortID;				// короткий ID (minor/instance), LE
-	uint8_t  Battery;				// 0 разряжен / 1 предупреждение / 2 норма
-} ble_pkt_beacon_adv_t;				// 4 байта
 
 // Пакет PPE (модуль -> MCU): список видимых меток СИЗ. Запись 6 байт.
-typedef struct __attribute__((packed))
-{
-	uint8_t  PpeType;				// тип СИЗ (приложение LoRa v4: 0 каска, 1 привязь...)
-	uint16_t Serial;				// заводской идентификатор единицы, LE
-	uint8_t  Charge;				// 0 разряжен / 1 предупреждение / 2 норма
-	int8_t   Rssi;					// уровень сигнала, дБм
-	uint8_t  Flags;					// бит0 = СИЗ надето/присутствует (Present)
-} ble_ppe_wire_t;
-
-typedef struct __attribute__((packed))
-{
-	uint8_t Header;					// 0x21 = BLE_PKT_HEADER(BLE_PKT_PPE)
-	uint8_t Count;					// число меток (<= BLE_PPE_MAX)
-	ble_ppe_wire_t Items[BLE_PPE_MAX];
-} ble_pkt_ppe_t;
 
 // Реклама ОДНОЙ метки СИЗ (метка -> модуль, в manufacturer data).
-typedef struct __attribute__((packed))
-{
-	uint8_t  Header;				// 0x51 = BLE_PKT_HEADER(BLE_PKT_PPE_ADV)
-	uint8_t  PpeType;				// тип СИЗ
-	uint16_t Serial;				// заводской идентификатор, LE
-	uint8_t  State;					// биты 0..1 = заряд (0/1/2), бит7 = надето
-} ble_pkt_ppe_adv_t;				// 5 байт
 
 // Пакет SUBDEV (расширенный, под-устройство -> MCU): то же, что пакет Avis,
 // ПЛЮС заводской серийник (legacy его не несёт). Каналы - 6 байт (Setting
 // u16, п.65); трекер принимает и legacy Avis ver 2/3, и SUBDEV.
-typedef struct __attribute__((packed))
-{
-	uint8_t  Header;				// 0x31 = BLE_PKT_HEADER(BLE_PKT_SUBDEV)
-	uint16_t SerialLo;				// заводской номер (младшая часть), LE
-	uint16_t SerialHi;				// заводской номер (старшая часть), LE
-	uint8_t  dev_hw_ver;
-	uint8_t  dev_fw_ver;
-	uint8_t  charge;
-	uint8_t  sensors_enabled:5;
-	uint8_t  rfu:3;
-	ble_sensor_data_t sensors[COUNT_CHAN_BLE];
-} ble_pkt_subdev_t;					// 51 байт (9 + 6*7)
 
 // Пакет AGG (модуль -> MCU): всё одним пакетом (предпочтительный вариант
 // автора). BlockMask: бит0 = GAS (str_ble_data_set_t ЦЕЛИКОМ, до 48 байт),
 // бит1 = BEACONS (Count + 4×Count, БЕЗ байта Header), бит2 = PPE
 // (Count + 6×Count, БЕЗ байта Header). Блоки по возрастанию битов.
-typedef struct __attribute__((packed))
-{
-	uint8_t Header;					// 0xF1 = BLE_PKT_HEADER(BLE_PKT_AGG)
-	uint8_t BlockMask;				// BLE_AGG_BLOCK_*
-	uint8_t Blocks[BLE_DATA_SET_MAX_SIZE - 2];
-} ble_pkt_agg_t;
 
 // Строки команд модуля MK01
 extern const char *str_BLE_CMD[];
@@ -254,7 +216,7 @@ typedef struct {
 // --- Служебные структуры модуля (перенесены из Ble_vector.c) ----------------
 // ВАЖНО: объявлены ПОСЛЕ протокольных типов (str_ble_data_set_t,
 // ble_pkt_subdev_t, ble_status_t), на которые они опираются.
-#define BLE_MAX_INFO_LINES  (8u)
+#define BLE_MAX_INFO_LINES  (20u)
 #define BLE_HEX_STR_SIZE    (2048u)
 
 // Буфер одного ответа модуля (4096 = полный AT+MSDGETALL hex-образ).
@@ -266,10 +228,10 @@ typedef struct {
 
 // Результат построчного CRLF-разбора ответа модуля.
 typedef struct {
-	uint8_t  info_lines[BLE_MAX_INFO_LINES][80];
+	uint8_t  info_lines[BLE_MAX_INFO_LINES][200];
 	uint8_t  info_count;
-	uint8_t  hex_str[BLE_HEX_STR_SIZE];
-	uint16_t hex_len;
+	/* uint8_t  hex_str[BLE_HEX_STR_SIZE]; */ /* [B5] удалён */
+	/* uint16_t hex_len; */ /* [B5] удалён */
 	uint8_t  got_ok;
 	uint8_t  got_error;
 	uint8_t  error_code;
@@ -283,53 +245,82 @@ typedef struct {
 } ble_input_t;
 
 // Браслет (DevType 3): 5 байт manufacturer data.
-typedef struct __attribute__((packed)) {
-	uint16_t serial;
-	uint8_t  charge;
-	uint8_t  pulse;
-	uint8_t  spo2_flags;
-} ble_bracelet_t;
 
 // Промежуточное хранилище принятых данных (писатель - только BLE-поток).
-typedef struct {
-	uint8_t  gas_dirty;
-	uint32_t gas_ms;
-	uint16_t gas_serial;
-	ble_beacon_t beacons[BLE_BEACONS_MAX];
-	uint8_t  beacon_count;
-	uint8_t  beacons_dirty;
-	uint32_t beacons_ms;
-	ble_ppe_item_t ppe[BLE_PPE_MAX];
-	uint8_t  ppe_count;
-	uint8_t  ppe_dirty;
-	uint32_t ppe_ms;
-	ble_bracelet_t bracelet;
-	uint8_t  bracelet_dirty;
-	uint32_t bracelet_ms;
-	uint32_t ppe_seen_ms[BLE_PPE_MAX];
-	uint32_t beacon_seen_ms[BLE_BEACONS_MAX];
+
+//--------------------------------------------------------------------------------------------------------------
+// BLE типы данных и единая телеметрия (внутри библиотеки).
+typedef struct
+{
+	uint16_t	ShortID;
+	int8_t		Rssi;
+	uint8_t		Battery;
+	uint8_t		age;
+} __attribute__ ((__packed__)) ble_beacon_t;
+
+typedef struct __attribute__((packed))
+{
+	uint8_t		PpeType;
+	uint16_t	Serial;
+	uint8_t		Charge;
+	int8_t		Rssi;
+	uint8_t		Present;
+} ble_ppe_item_t;
+
+typedef struct __attribute__((packed))
+{
+	uint16_t	serial;
+	uint8_t		charge;
+	uint8_t		pulse;
+	uint8_t		spo2_flags;
+	uint8_t		online;
+	uint32_t	ms;
+	uint8_t		battery;
+} ble_bracelet_t;
+
+typedef struct
+{
+	ble_beacon_t	beacons[BLE_BEACONS_MAX];
+	uint8_t		beacon_count;
+	uint8_t		beacons_dirty;
+	uint32_t	beacons_ms;
+	uint32_t	beacon_seen_ms[BLE_BEACONS_MAX];
+	ble_ppe_item_t	ppe[BLE_PPE_MAX];
+	uint8_t		ppe_count;
+	uint8_t		ppe_dirty;
+	uint32_t	ppe_ms;
+	uint32_t	ppe_seen_ms[BLE_PPE_MAX];
+	uint8_t		gas_online;
+	uint8_t		gas_dirty;
+	uint32_t	gas_ms;
+	uint16_t	gas_serial;
+	ble_bracelet_t	bracelet;
+	uint8_t		bracelet_dirty;
+	uint32_t	bracelet_ms;
+	uint8_t		own_mac[6];
+	uint8_t		own_mac_valid;
+	str_ble_data_set_t	Connected_device;
 } ble_stage_t;
+
+extern ble_stage_t		Ble_telemetry;
 
 // Единая структура состояния BLE-модуля (бывшие разрозненные глобалы).
 typedef struct {
 	uint8_t mac_addr[6];                    // было MACAddrBle
 	uint8_t mod_info[40];                   // было ModInfo
-	str_ble_data_set_t rx_data_set;         // было ble_rx_data_set
 	uint8_t flag_dfu;                       // было BleFlagDFU
 	ble_status_t status;                    // было ble_status
 	uint8_t init_flag;                      // было Ble_init_flag
 	uint8_t flag_err;                       // было Ble_flag_err
 	uint8_t counter_err;                    // было Ble_counter_err
-	char string[512];                        // было Ble_string
+	char string[520];                       /*  было 512: переполнение при ADVMSDDATASET=500hex */
 	uint8_t rx_raw[BLE_DATA_SET_MAX_SIZE];  // было ble_rx_raw
 	buffer_uart_ble_t buffer_uart;          // было buffer_uart_ble
 	ble_input_t input;                      // было ble_in
 	ble_stage_t stg;                        // было ble_stg
 	ble_parse_result_t parse_res;           // было ble_parse_res
-	uint8_t mac_missing;                    // info: биты ALERT_DEV_EXPECT_* без MAC
-	uint8_t reg_gas;
-	uint8_t reg_bracelet;
-	uint8_t reg_ppe;
+	uint8_t mac_missing;                    // info: биты BLE_DEV_EXPECT_* без MAC
+	uint16_t expected_mask;                 // маска ожидаемых устройств (BLE_DEV_EXPECT_*)
 } ble_state_t;
 
 extern ble_state_t ble_state;
@@ -338,7 +329,6 @@ extern ble_state_t ble_state;
 #define ble_status      (ble_state.status)
 #define MACAddrBle      (ble_state.mac_addr)
 #define ModInfo         (ble_state.mod_info)
-#define ble_rx_data_set (ble_state.rx_data_set)
 #define BleFlagDFU      (ble_state.flag_dfu)
 
 // --- API -------------------------------------------------------------------
@@ -352,6 +342,9 @@ extern void Ble_AdvStop(uint8_t data);
 extern void Ble_AdvPeriodms(uint16_t data);
 extern void Ble_AdvPower(uint8_t data);
 extern void Ble_SystemOff(void);
+extern void BLE_InitName(uint32_t serial);	/*  */
+extern void Ble_SystemDFU(void);			/*  */
+extern void Ble_MsdDataSleep(void);			/*  */
 extern void SetBleFlagDFU(uint8_t data);
 extern uint8_t get_state_err_ble(void);
 extern uint8_t get_state_init_flag_ble(void);
@@ -385,7 +378,7 @@ extern void Ble_UpdateInputData(void);
 extern void Ble_Control_States_Update(void);
 
 // --- Состав комплекта для статусов «Нет СИЗ/ГА/браслета» (Alert_vector) -----
-// Маска битов ALERT_DEV_EXPECT_* (Alert_vector.h): какие устройства прибор
+// Маска битов BLE_DEV_EXPECT_*: какие устройства прибор
 // ДОЛЖЕН видеть. Решение автора - брать состав АВТОМАТИЧЕСКИ из MAC-таблицы
 // BLE-модуля (docs/Mirax-Ble-protocol-v1.md п.5): таблицу задаёт конфигуратор
 // командой MACSET, читается она MSDGETALL, в записи есть DevType (1 маяк,

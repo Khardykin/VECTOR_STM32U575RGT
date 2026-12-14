@@ -124,8 +124,8 @@ enum STATUS_LORA_2
 
 // --- SUBDEVICE MASK: SUB_TYPE_PULSE ---
 #define SUB_MASK_PULSE_BATTERY       (1u << 0)
-#define SUB_MASK_PULSE_HEART_RATE    (1u << 3)   // bit 3
-#define SUB_MASK_PULSE_SPO2          (1u << 4)   // bit 4
+#define SUB_MASK_PULSE_HEART_RATE    (1u << 1)
+#define SUB_MASK_PULSE_SPO2          (1u << 2)
 
 // --- DOWNLINK FIELD MASK ---
 #define FIELD_MASK_DL_CONTROL        (1u << 0)
@@ -207,18 +207,11 @@ enum STATUS_LORA_2
 #define LORA_INCLUDE_PULSE_SUBDEVICE  (0)
 
 //===========================================================================================================================
-// 6. СТРУКТУРЫ ДАННЫХ
+// 6. СТРУКТУРЫ ДАННЫХ (используемые в коде)
 //===========================================================================================================================
-typedef struct
-{
-    uint16_t num_formula_gas;
-    uint16_t Setting;           /* 2 байта (п.65): биты DEVICE_SETTING_CHAN 8..12
-                                   + MEASURE_* - серверу нужны для разбора канала;
-                                   CfgLen секции GAS = 1 + 4×N (v4 §6, ревизия)  */
-} __attribute__((__packed__)) sensor_data_lora_1_t;
 
-typedef sensor_data_lora_1_t channel_cfg_t;
-
+/* radio_cfg_t — фактические радиопараметры LoRa (v4 §6), 9 байт.
+   Используется в Lora_CompleteDataSet_1. */
 typedef struct
 {
     uint8_t  Rx1DrOffset;
@@ -228,6 +221,35 @@ typedef struct
     uint8_t  TxPower;
     uint8_t  MaxDutyCycle;
 } __attribute__((__packed__)) radio_cfg_t;
+
+/* ppe_descr_t — описание единицы СИЗ (v4 §6), 3 байта.
+   Используется в Lora_CompleteDataSet_1 для формирования TYPE_STATIC. */
+typedef struct
+{
+    uint8_t  Type;
+    uint16_t Serial;
+} __attribute__((__packed__)) ppe_descr_t;
+
+/* environment_block_t — окружающая среда (v4 §4.4), 9 байт.
+   Используется как static lora_env в Lora_S7678S.c. */
+typedef struct
+{
+    uint16_t AirQualityIndex;
+    int16_t  Temperature;      // °C × 10
+    uint8_t  Humidity;         // %
+    uint16_t Pressure;         // гПа × 10
+} __attribute__((__packed__)) environment_block_t;
+
+/* sub_descr_t — дескриптор под-устройства (v4 §6).
+   Используется в комментариях и парсинге downlink. */
+typedef struct
+{
+    uint8_t  SubID;
+    uint8_t  SubType;
+    uint16_t Serial;
+    uint8_t  CfgLen;
+    uint8_t  Cfg[];
+} __attribute__((__packed__)) sub_descr_t;
 
 // TYPE_MSG_DYNAMIC (MIRAX v4)
 typedef struct
@@ -278,121 +300,6 @@ typedef struct
     uint8_t  MsgLength;
 
 } __attribute__((__packed__)) str_lora_data_get_t;
-
-//===========================================================================================================================
-// БЛОКИ MIRAX v4
-//===========================================================================================================================
-typedef struct
-{
-    uint8_t Charge;
-} __attribute__((__packed__)) battery_block_t;
-
-typedef struct
-{
-    int32_t Latitude;
-    int32_t Longitude;
-} __attribute__((__packed__)) gps_block_t;
-
-typedef struct
-{
-    int8_t Dx;
-    int8_t Dy;
-} __attribute__((__packed__)) point_delta_t;
-
-typedef struct
-{
-    uint8_t Count;
-    point_delta_t Points[];
-} __attribute__((__packed__)) gps_track_t;
-
-typedef struct
-{
-    uint32_t UnixTime;
-} __attribute__((__packed__)) timeref_block_t;
-
-typedef struct
-{
-    int8_t Dx;
-    int8_t Dy;
-} __attribute__((__packed__)) history_point_t;
-
-typedef struct
-{
-    uint8_t  Count;
-    uint16_t Dt0;
-    uint16_t Step;
-    uint8_t  Scale;
-    history_point_t Points[];
-} __attribute__((__packed__)) gpshistory_block_t;
-
-typedef struct
-{
-    uint16_t AirQualityIndex;
-    int16_t  Temperature;      // °C × 10
-    uint8_t  Humidity;         // %
-    uint16_t Pressure;         // гПа × 10
-} __attribute__((__packed__)) environment_block_t;
-
-typedef struct
-{
-    uint8_t StatusBits;
-    uint8_t ActivityLevel;
-} __attribute__((__packed__)) motion_block_t;
-
-typedef struct
-{
-    uint8_t  Type;
-    uint16_t Serial;
-} __attribute__((__packed__)) ppe_descr_t;
-
-typedef struct
-{
-    uint8_t PresenceMask;
-    uint8_t Charge[];
-} __attribute__((__packed__)) ppe_block_t;
-
-/* ble_beacon_t (запись блока BLEBeacons, байт-в-байт LoRa v4 п.4.7) определена
-   В ОДНОМ МЕСТЕ - shared_types.h: тип МЕЖМОДУЛЬНЫЙ (кэш BLE
-   Ble_telemetry.beacons[] читает этот модуль). Повторное определение здесь
-   запрещено - конфликт typedef при включении обоих заголовков (main_vector.h). */
-
-typedef struct
-{
-    uint8_t Count;
-    ble_beacon_t Beacons[];   /* из shared_types.h */
-} __attribute__((__packed__)) blebeacons_block_t;
-
-typedef struct
-{
-    uint16_t Dt;
-    int16_t  Dx;
-    int16_t  Dy;
-    uint8_t  EventType;
-    uint8_t  Severity;     // 0 = инфо, 1 = предупреждение, 2 = критическое
-    int16_t  Value;
-} __attribute__((__packed__)) container_event_t;   // 10 байт (протокол v4 §4.8)
-
-typedef struct
-{
-    uint8_t Count;
-    container_event_t Events[];
-} __attribute__((__packed__)) container_eventlog_block_t;
-
-typedef struct
-{
-    uint8_t MsgSeq;
-    uint8_t Length;
-    uint8_t Text[];
-} __attribute__((__packed__)) message_block_t;
-
-typedef struct
-{
-    uint8_t SubID;
-    uint8_t SubType;
-    uint16_t Serial;
-    uint8_t CfgLen;
-    uint8_t Cfg[];
-} __attribute__((__packed__)) sub_descr_t;
 
 //===========================================================================================================================
 // 7. КОМАНДЫ И СТРОКОВЫЕ КОНСТАНТЫ
@@ -466,16 +373,14 @@ extern Message_buffer_uart_lora buffer_uart_lora;
 
 // ЕДИНСТВЕННЫЙ мост «внешний код -> LoRa» (решение автора, PLAN п.63):
 // копирует время (Working_data), батарею (sensors_status), периоды/флаги/
-// серийник/HW-версию (Config_common) и каналы AVIS (Connected_device +
-// свежесть Ble_telemetry) во ВНУТРЕННЮЮ структуру модуля lora_in, а также
-// драйвит штатные сеттеры СИЗ/маяков (Lora_SetPPE*, Lora_AddBleBeacon) из
-// Ble_telemetry — готовность блоков PPE/BLEBeacons определяется здесь (TTL).
-// Звать
-// РАЗ В СЕКУНДУ из Lora_Run() (поток measure) ПЕРЕД остальными вызовами
-// модуля. Остальной код LoRa внешние структуры не читает (исключение -
-// конфигурационная домена: Init/ApplyDefaults/RadioCfg/Switch_Region и
-// downlink-записи конфига). Новые параметры прибора в общие структуры
-// (SNS_CFG/BLE_TELEMETRY) ради LoRa не добавляются.
+// серийник/HW-версию (Config_common), каналы AVIS (Connected_device +
+// свежесть Ble_telemetry) и BLE-окружение (маяки, СИЗ, браслет)
+// в lora_in — без повторных проверок TTL (TTL уже посчитан в BLE).
+// Звать РАЗ В СЕКУНДУ из Lora_Run() (поток measure) ПЕРЕД остальными
+// вызовами модуля. Остальной код LoRa внешние структуры не читает
+// (исключение - конфигурационная домена: Init/ApplyDefaults/RadioCfg/
+// Switch_Region и downlink-записи конфига). Новые параметры прибора
+// в общие структуры (SNS_CFG/BLE_TELEMETRY) ради LoRa не добавляются.
 extern void     Lora_UpdateInputData(void);
 
 // Системные сообщения
@@ -549,23 +454,8 @@ extern void     Lora_SetEnvironment(uint16_t aqi,
 
 extern void     Lora_ClearEnvironment(void);
 
-// PPE
-extern void     Lora_SetPPEEnabledMask(uint8_t mask);
-extern void     Lora_SetPPEDescriptor(uint8_t bit_index, uint8_t type, uint16_t serial);
-extern void     Lora_SetPPEState(uint8_t presence_mask, const uint8_t *charge_by_bit);
-extern void     Lora_ClearPPEState(void);
-
-// BLE beacons
-extern void     Lora_ClearBleBeacons(void);
-extern uint8_t  Lora_AddBleBeacon(uint16_t short_id, int8_t rssi, uint8_t battery_state);
-
 // Container events (severity: 0=инфо, 1=предупреждение, 2=критическое - v4 §4.8)
 extern void     Lora_AddContainerEvent(uint8_t event_type, uint8_t severity, int16_t value);
-
-// Pulse (опционально)
-extern void     Lora_SetPulsePresent(uint8_t present);
-extern void     Lora_SetPulseSerial(uint16_t serial);
-extern void     Lora_SetPulseData(uint8_t battery_percent, uint8_t heart_rate, uint8_t spo2_percent);
 
 #if CONFIG_GPS
 /* Точка GPS-трека + состояние навигации. Зовёт Gps.c (Gps_Publish_Coords)

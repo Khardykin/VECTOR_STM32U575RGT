@@ -234,7 +234,7 @@ extern "C" {
    её возвращает Ble_ExpectedDevices() (Ble_vector.c) и Alert_vector.c
    объединяет с этим полем по ИЛИ. Поле - РУЧНОЕ дополнение/переопределение
    (конфигуратор), дефолт 0 = ничего не ждём, пока таблица не прочитана:
-   ложных «нет СИЗ/ГА/браслета» не будет. Биты - ALERT_DEV_EXPECT_*.       */
+    ложных «нет СИЗ/ГА/браслета» не будет. Биты - BLE_DEV_EXPECT_*.       */
 #ifndef ALERT_DEVICES_EXPECTED_DEF
 #define ALERT_DEVICES_EXPECTED_DEF       0x0000u
 #endif
@@ -587,15 +587,8 @@ typedef enum
   ALERT_ID_COUNT
 } alert_id_t;
 
-/* Биты маски ожидаемых устройств: статус «нет X» взводится ТОЛЬКО если
-   устройство ожидается. Маска = Config_common.Devices_Expected (конфигуратор)
-   ИЛИ Ble_ExpectedDevices() (MAC-таблица BLE-модуля, DevType 2/3/4 - решение
-   автора «автоматически по MAC-таблице»). Снятие статуса - связь
-   восстановилась (данные свежие) ИЛИ устройство удалено из таблицы/настроек
-   (бит сброшен) - требование автора п.3.                                    */
-#define ALERT_DEV_EXPECT_PPE       (0x0001u)
-#define ALERT_DEV_EXPECT_GAS       (0x0002u)
-#define ALERT_DEV_EXPECT_BRACELET  (0x0004u)
+/* Биты маски ожидаемых устройств — определены в Ble_vector.h (BLE_DEV_EXPECT_*).
+   Alert берёт их из библиотеки BLE и SET/CLEAR ST_COMMON_BIT_NO_* биты.    */
 
 /* Биты Config_common.Alert_Flags.                                           */
 #define ALERT_CFG_MASTER           (0x0001u)  /* трекер-«мастер»: может сам

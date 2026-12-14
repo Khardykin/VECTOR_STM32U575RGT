@@ -272,53 +272,61 @@ typedef struct {
 Прибор AVIS вещает пакет `str_ble_data_set_t` (в свой модуль записывается
 командой `ADVMSDDATASET`):
 
-**РЕВИЗИЯ (решение автора, 23.10, PLAN п.65):** `Setting_channel` — **2 байта**:
-в них живут биты `DEVICE_SETTING_CHAN` (8..12: EC/OXYGEN/FID/UART/TK) и маски
-`MEASURE_*` (единицы/дискретность BASIC+DISP) — в u8 биты 8..12 не помещались.
-Раскладка канала — как в реализации (Ble_vector.h): позиция записи = номер
-канала (состав задаёт маска `active_sensors`), отдельного байта `SensorIndex`
-нет (задел ниже сохранён как целевой). Текущая версия пакета
-`data_struct_ver = 3`; **ver 2 (legacy: 5 байт/канал, Setting u8) принимается**
-трекером и конвертируется в ver 3 (биты 8..12 у старых приборов отсутствуют).
+**Протокольный формат (по UART):**
 
 ```c
-typedef struct {                 // канал, 6 байт (ver 3; ver 2 — 5 байт, Setting u8)
+#define NOCHAN  (0xAAu)             // канал отсутствует
+
+typedef struct {                 // канал, 6 байт на проводе
+    uint8_t channel;            // номер канала (0..9); NOCHAN если отсутствует
     uint8_t Type_gas;           // код газа/канала (num_formula_gas)
     uint16_t Concentration;      // концентрация LE (единицы отправителя);
                                  // на проводе 2 байта, little-endian
     uint8_t State_channel;      // состояние канала отправителя (StateErr & 0x7F)
-    uint16_t Setting_channel;   // установки канала LE: DEVICE_SETTING_CHAN (биты 8..12) + MEASURE_*
-} __attribute__((packed)) ble_sensor_data_t;
-
-typedef struct {                 // пакет AVIS
-    uint8_t data_struct_ver;     // = 3 (ver 2 — legacy 5 байт/канал, принимается)
-    uint8_t dev_id;              // НОМЕР МОДЕЛИ прибора (тип прибора),
-                                 // НЕ серийный номер
-    uint8_t dev_hw_ver;          // версия железа
-    uint8_t dev_fw_ver;          // версия прошивки
-    uint8_t charge;              // заряд батареи отправителя, %
-    uint8_t active_sensors;      // битовая маска включённых каналов (бит0 = канал0)
-    ble_sensor_data_t sensors[7];// COUNT_CHAN_BLE = 7 (реализация; целевые 8 — задел)
-} __attribute__((packed)) str_ble_data_set_t;
-                                 // шапка 6 байт; передаётся
-                                 // 6 + 6×popcount(active_sensors), макс. 48 (ver 3)
+    uint8_t Setting_channel;    // установки канала (DEVICE_SETTING_CHAN биты 8..12
+                                // + MEASURE_* в старшем байте)
+} __attribute__((packed)) ble_sensor_data_t_wire;
 ```
 
-Передаются записи только включённых каналов (`active_sensors`), каждая запись
-несёт свой `SensorIndex` — порядок каналов в пакете не значим. MCU знает по
-таблице, что источник — AVIS, и читает структуру как есть; первый байт
-`data_struct_ver` ничего не диспетчеризует. Концентрации — **pass-through**
-(отправитель уже применил свою дискретность и коэффициент), трекер повторно не
-масштабирует. **Серийный номер пакет не несёт**: `dev_id` — это номер модели
-(тип прибора), а не серийник; способ получения серийника AVIS для
-`sub_descr_t.Serial` в LoRa `TYPE_STATIC` — открытый вопрос (п. 11).
+**Внутреннее представление (MCU RAM):**
 
-> **Совместимость:** действующая прошивка AVIS (`Ble_mk01.h`) вещает пакет
-> БЕЗ `SensorIndex` — 5-байтовые записи каналов, максимум 7 каналов
-> (`6 + 5×popcount ≤ 41`). Формат выше отличается длиной записи канала; если
-> обратная совместимость со старым парком нужна — для нового формата
-> инкрементируется `data_struct_ver` (= 3), парсер выбирает раскладку по
-> версии (п. 11).
+```c
+typedef struct {                 // канал в RAM, 16 байт
+    uint8_t            channel;
+    uint32_t           Setting;             // DEVICE_SETTING_CHAN (биты 8..12)
+                                            // + MEASURE_* (BASIC+DISP)
+    uint16_t           num_formula_gas;     // код газа/формулы
+    uint32_t           StateErr;            // состояние/ошибки канала
+    float              ConcentrationVal;    // концентрация (pass-through)
+} ble_sensor_data_t;
+```
+
+**Пакет AVIS:**
+
+```c
+typedef struct {                 // пакет AVIS
+    uint8_t data_struct_ver;     // = 3
+    uint16_t dev_id;             // НОМЕР МОДЕЛИ прибора (тип прибора), НЕ серийный номер
+    uint16_t battery_charge_percent; // заряд батареи отправителя, %
+    uint16_t HardwareVersion;    // версия железа
+    uint16_t FirmwareVersion;    // версия прошивки
+    uint32_t State;              // состояние прибора (общее)
+    uint32_t StateErr;           // ошибки прибора (общие)
+    ble_sensor_data_t Sensor[COUNT_CHAN_BLE]; // COUNT_CHAN_BLE каналов (макс. 10)
+} __attribute__((packed)) str_ble_data_set_t;
+                                  // шапка 9 байт; передаётся
+                                  // 9 + 6×popcount(включённых каналов),
+                                  // макс. 69 (10 каналов)
+```
+
+Каждая запись канала содержит свой номер (`channel`) — порядок каналов в пакете
+не значим. Отправитель шлёт только включённые каналы; трекер раскладывает их
+по индексам `Sensor[channel_num]`. Каналы без данных имеют `channel = NOCHAN`.
+Концентрации — **pass-through** (отправитель уже применил свою дискретность и
+коэффициент), трекер повторно не масштабирует. **Серийный номер пакет не
+несёт**: `dev_id` — это номер модели (тип прибора), а не серийник; способ
+получения серийника AVIS для `sub_descr_t.Serial` в LoRa `TYPE_STATIC` —
+открытый вопрос (п. 11).
 
 ---
 

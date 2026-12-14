@@ -129,7 +129,7 @@ static uint32_t alert_tick_ms = 0;
  * дополнительно выставляются по флагам сборки CONFIG_*.                   */
 SNS_CFG          Sns_Cfg_struct;
 SNS_CFG          Cfg_structdef_read;
-BLE_TELEMETRY    Ble_telemetry;      /* телеметрия BLE: окружение + Connected_device */
+ble_stage_t    Ble_telemetry;      /* телеметрия BLE: окружение + Connected_device */
 /* DevEUI/AppKey для COM теперь живут в конфиге: Sns_Cfg_struct.Config_lora
    (appkey_com/deveui_com, shared_types.h). */
 
