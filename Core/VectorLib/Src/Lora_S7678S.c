@@ -348,7 +348,7 @@ void Lora_UpdateInputData(void)
        под TX_DISABLE - здесь снимаем ЦЕЛЫЕ копии-снимки тоже под TX_DISABLE и
        работаем только с копиями (снимок не может «поплыть» посреди разбора).*/
     SNS_Dev_Type   dev_snap;
-    BLE_TELEMETRY  tel_snap;
+    ble_stage_t  tel_snap;
     TX_INTERRUPT_SAVE_AREA;
     uint8_t gas_fresh;
 

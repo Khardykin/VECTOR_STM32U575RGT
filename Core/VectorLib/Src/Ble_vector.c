@@ -270,11 +270,7 @@ static uint16_t ble_transport_rx(uint8_t *buf, uint16_t maxlen, uint32_t timeout
 // Cortex-M33 атомарны - блокировка не нужна (правило п.65, main_vector.h).
 
 // Функция инициализации структуры ble_state
-static void ble_state_init(void)
-{
-    memset(&ble_state, 0, sizeof(ble_state));
-    // Дополнительные инициализации если нужны
-}
+
 
 void Ble_UpdateInputData(void)
 {
@@ -439,14 +435,13 @@ static void ble_publish_presence(void)
 	/* СИЗ: per-cell last-seen; ppe_ms = старейший среди зарегистрированных,
 	   чтобы Alert взводил NO_PPE если ЛЮБОЙ зарегистрированный СИЗ не обновился. */
 	for (i = 0; i < SNS_BLE_COUNT; i++) {
-		uint8_t ord = 0u, s;
+		uint8_t ord;
 		uint32_t seen;
 		uint8_t fresh;
 		if ((ble_mac_table[i].dev_type != 2u) || (ble_mac_nonzero(i) == 0u)) { continue; }
-		for (s = 0; s < i; s++) {
-			if ((ble_mac_table[s].dev_type == 2u) && (ble_mac_nonzero(s) != 0u)) { ord++; }
-		}
-		if (ord >= BLE_PPE_MAX) { continue; }
+		if (i < 2u) { continue; }              /* slot0=ГА, slot1=браслет */
+		ord = (uint8_t)(i - 2u);               /* позиционно: СИЗ с slot2 */
+		if (ord >= BLE_PPE_MAX) { continue; }  /* защита границы ppe[] */
 		seen = ble_state.stg.ppe_seen_ms[ord];
 		fresh = (seen != 0u) && ((uint32_t)(now - seen) <= BLE_TELEMETRY_TTL_MS);
 		Ble_telemetry.ppe[ord].Present = fresh ? 1u : 0u;
@@ -458,7 +453,7 @@ static void ble_publish_presence(void)
 	/* ГА / браслет: один экземпляр, online по last-seen. */
 	Ble_telemetry.gas_online = ((ble_state.stg.gas_ms != 0u) &&
 		((uint32_t)(now - ble_state.stg.gas_ms) <= BLE_TELEMETRY_TTL_MS)) ? 1u : 0u;
-	Ble_telemetry.bracelet_online = ((ble_state.stg.bracelet_ms != 0u) &&
+	Ble_telemetry.bracelet.online = ((ble_state.stg.bracelet_ms != 0u) &&
 		((uint32_t)(now - ble_state.stg.bracelet_ms) <= BLE_TELEMETRY_TTL_MS)) ? 1u : 0u;
 	/* Маяки: актуальные из последнего SCAN (заменяются целиком), без TTL. */
 	if (ble_state.stg.gas_dirty != 0u) {
@@ -489,11 +484,11 @@ void Ble_Control_States_Update(void)
 	/* сырые снимки из промежуточного хранилища */
 	memcpy(Ble_telemetry.beacons, ble_state.stg.beacons, sizeof(ble_state.stg.beacons));
 	Ble_telemetry.beacon_count = ble_state.stg.beacon_count;
-	Ble_telemetry.beacon_ms = ble_state.stg.beacons_ms;
+	Ble_telemetry.beacons_ms = ble_state.stg.beacons_ms;
 	memcpy(Ble_telemetry.ppe, ble_state.stg.ppe, sizeof(ble_state.stg.ppe));
-	Ble_telemetry.bracelet_serial = ble_state.stg.bracelet.serial;
-	Ble_telemetry.bracelet_battery = ble_state.stg.bracelet.charge;
-	Ble_telemetry.bracelet_ms = ble_state.stg.bracelet_ms;
+	Ble_telemetry.bracelet.serial = ble_state.stg.bracelet.serial;
+	Ble_telemetry.bracelet.battery = ble_state.stg.bracelet.charge;
+	Ble_telemetry.bracelet.ms = ble_state.stg.bracelet_ms;
 	Ble_telemetry.gas_ms = ble_state.stg.gas_ms;
 	/* присутствие/свежесть/сводные статусы; маяки без TTL */
 	ble_publish_presence();
@@ -1459,31 +1454,35 @@ static void Ble_Beacon_LoadFromConfig(void)
 
 void Ble_Beacon_SetNamespace(uint8_t idx, const char *namespace)
 {
-	if (idx >= BLE_BEACONS_MAX) return;
-	if (namespace == NULL || strlen(namespace) != 20u) return;  // 10 байт = 20 hex символов
-	
+	if (idx >= SNS_BLE_NID_MAX) return;
+	if (namespace == NULL || strlen(namespace) != 20u) return;
 	char cmd[32];
 	sprintf(cmd, "ADD:%s", namespace);
 	sprintf(ble_state.string, "%s%s", str_BLE_CMD[CMD_NID], cmd);
 	(void)Ble_TransmitReceive(CMD_NID, 0);
+	for (uint8_t j = 0; j < 10; j++) {
+		char hx[3] = { namespace[j*2], namespace[j*2+1], 0 };
+		Sns_Cfg_struct.Config_ble.beacon[idx].namespace[j] = (uint8_t)strtol(hx, NULL, 16);
+	}
+	Sns_Cfg_struct.Config_ble.beacon[idx].valid = 1u;
 	LOG_I(VLOG_M_COM, "BLE: beacon[%u] namespace set", (unsigned)idx);
 }
 
 void Ble_Beacon_ClearNamespace(uint8_t idx)
 {
-	if (idx >= BLE_BEACONS_MAX) return;
-	
-	// Очищаем слот в локальной таблице
-	memset(&ble_mac_table[idx], 0, sizeof(ble_mac_table[idx]));
-	ble_mac_table[idx].dev_type = 0;
-	
-	// Отправляем CLEAR команду
-	sprintf(ble_state.string, "%sCLEAR", str_BLE_CMD[CMD_NID]);
+	if (idx >= SNS_BLE_NID_MAX) return;
+	char hex[21];
+	for (uint8_t j = 0; j < 10; j++) {
+		sprintf(&hex[j*2], "%02X", Sns_Cfg_struct.Config_ble.beacon[idx].namespace[j]);
+	}
+	hex[20] = 0;
+	sprintf(ble_state.string, "%sDEL:%s", str_BLE_CMD[CMD_NID], hex);
 	(void)Ble_TransmitReceive(CMD_NID, 0);
-	
-	ble_dirty_all = 1;
-	ble_mac_dirty = 1;
+	memset(Sns_Cfg_struct.Config_ble.beacon[idx].namespace, 0, 10);
+	Sns_Cfg_struct.Config_ble.beacon[idx].valid = 0u;
 	LOG_I(VLOG_M_COM, "BLE: beacon[%u] namespace cleared", (unsigned)idx);
 }
+
+
 
 #endif /* CONFIG_BLE */

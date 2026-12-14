@@ -1386,7 +1386,7 @@ static void device_presence_tick(void)
      Alert_vector. Не ожидается (бит не выставлен) -> статуса нет.           */
   if ((expected & ALERT_DEV_EXPECT_BRACELET) != 0u)
   {
-    if ((Ble_telemetry.bracelet_online != 0u) &&
+    if ((Ble_telemetry.bracelet.online != 0u) &&
         ((uint32_t)(now - Ble_telemetry.bracelet_ms) <= ALERT_DEV_STALE_MS))
     {
       brsl_ok = 1u;

@@ -47,8 +47,8 @@ cmd_state_t cmd_state;
 #define ST(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(sensors_status_t,f),    (t), 0u, OBJ_SENSORS }
 #define DV(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(SNS_Dev_Type,f),        (t), 0u, OBJ_DEVICE }
 #define SN(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(sound_test_t,f),        (t), 0u, OBJ_SNDTEST }
-#define BT(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(BLE_TELEMETRY,f),       (t), 0u, OBJ_TELEMETRY }
-#define BT_N(f,a,t,n) { (uint16_t)(a), (uint16_t)offsetof(BLE_TELEMETRY,f),    (t), (n), OBJ_TELEMETRY }
+#define BT(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(ble_stage_t,f),       (t), 0u, OBJ_TELEMETRY }
+#define BT_N(f,a,t,n) { (uint16_t)(a), (uint16_t)offsetof(ble_stage_t,f),    (t), (n), OBJ_TELEMETRY }
 
 /* Arrays: element count is the only extra datum. */
 #define TC_N(f,a,t,n) { (uint16_t)(a), (uint16_t)offsetof(TEMPSENSOR_CALIB,f), (t), (n), OBJ_TEMPCAL }
@@ -173,9 +173,9 @@ static const reg_map_t in_map[] =
   /* --- Подключённое под-устройство (SNS_Dev_Type) и BLE-телеметрия -----------
      ОТДЕЛЬНЫЙ блок input-регистров 0x0100..: строгое разделение таблиц Modbus
      (в holding по 0x0100 лежит Config_ble - другая таблица). Connected_device
-     физически вложен в BLE_TELEMETRY (shared_types.h), но в карте остаётся
+     физически вложен в ble_stage_t (shared_types.h), но в карте остаётся
      своим блоком OBJ_DEVICE: это свод AVIS, а не окружение.
-     BLE_TELEMETRY: own_mac - MAC СВОЕГО модуля (AT+BLEADDR?), остальное
+     ble_stage_t: own_mac - MAC СВОЕГО модуля (AT+BLEADDR?), остальное
      заполняет Ble_vector.c (Ble_Control_States_Update). beacons[]/ppe[] -
      байтовые массивы записей (ble_beacon_t 4 Б, ble_ppe_item_t 6 Б), пара
      байт регистра - big-endian, как у T_STR.                                 */
@@ -189,16 +189,16 @@ static const reg_map_t in_map[] =
   BT_N(own_mac,                 0x0108, T_STR, 6u),   /* 0x0108-0x010A */
   BT(own_mac_valid,             0x010B, T_U8),
   BT(beacon_count,              0x010C, T_U8),
-  BT(beacon_ms,                 0x010D, T_U32),       /* 0x010D-0x010E */
+  BT(beacons_ms,                 0x010D, T_U32),       /* 0x010D-0x010E */
   BT(ppe_count,                 0x010F, T_U8),
   BT(ppe_ms,                    0x0110, T_U32),       /* 0x0110-0x0111 */
   BT(gas_online,                0x0112, T_U8),
   BT(gas_ms,                    0x0113, T_U32),       /* 0x0113-0x0114 */
   BT(gas_serial,                0x0115, T_U16),
-  BT(bracelet_online,           0x0116, T_U8),
-  BT(bracelet_ms,               0x0117, T_U32),       /* 0x0117-0x0118 */
-  BT(bracelet_serial,           0x0119, T_U16),
-  BT(bracelet_battery,          0x011A, T_U8),
+  BT(bracelet.online,           0x0116, T_U8),
+  BT(bracelet.ms,               0x0117, T_U32),       /* 0x0117-0x0118 */
+  BT(bracelet.serial,           0x0119, T_U16),
+  BT(bracelet.battery,          0x011A, T_U8),
   BT_N(beacons,                 0x011B, T_STR,
        (uint8_t)(BLE_BEACONS_MAX * sizeof(ble_beacon_t))), /* 0x011B-0x013A */
   BT_N(ppe,                     0x013B, T_STR,

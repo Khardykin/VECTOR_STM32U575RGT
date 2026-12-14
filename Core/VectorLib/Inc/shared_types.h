@@ -133,10 +133,13 @@ enum ST_COMMON
 //Колличество каналов прибора. LoRa-драйвер строит по нему COUNT_CHAN_LORA и массив sensors[] (Lora_S7678S.h)
 #define COUNT_CHAN				(10)
 //--------------------------------------------------------------------------------------------------------------
+//--------------------------------------------------------------------------------------------------------------
+// Единая телеметрия BLE-окружения (бывшие ble_stage_t + BLE_TELEMETRY).
+// Пишет BLE-поток (ble_state.stg -> мост), читают LoRa/Alert/Command/TFT.
 typedef struct
 {
   uint16_t	        Timers[COUNT_TIMERS];
-  uint16_t	        TimerIsEnd;		          		// Тест на конец таймера (побитно)
+  uint16_t	        TimerIsEnd;		          // Тест на конец таймера (побитно)
 } DOWN_TIMER;
 
 //--------------------------------------------------------------------------------------------------------------
@@ -153,79 +156,46 @@ typedef struct
 	uint32_t 	count_100ms;
 	uint32_t 	count_1s;
 	uint8_t	 	flag_1ms;
-	uint8_t		flag_10ms;
-	uint8_t		flag_100ms;
+	uint8_t	 	flag_10ms;
+	uint8_t	 	flag_100ms;
 	uint8_t 	flag_1s;
-	uint8_t    	flag_start_work;			// флаг старта работы
+	uint8_t    	flag_start_work;
 	uint8_t 	flag_start_work_bat_sys;
 }Timer_variables;
 
 extern volatile Timer_variables 	timer;
-extern volatile DOWN_TIMER 			countdown_time;		 /* миллисекундные (TIM3 1 кГц)     */
-extern volatile DOWN_TIMER_RTC 		countdown_time_rtc;	 /* секундные (RTC wakeup 1 с)      */
-/* Текущий экран для слоя индикации: макросы IS_STATE_SCREEN()/
-   TO_GO_STATE_SCREEN() (shared_macros.h). Зеркало menu_status.screen: пишет
-   меню (Menu_Init/Menu_GoTo), читает LCD_Fill_Template (выбор экрана по
-   таблице scr_map). Экземпляр - main_vector.c (рядом с countdown_time, чтобы
-   ссылка линковалась и при CONFIG_DISPLAY=0).                                */
+extern volatile DOWN_TIMER 			countdown_time;
+extern volatile DOWN_TIMER_RTC 		countdown_time_rtc;
 extern volatile uint8_t state_screen;
 //--------------------------------------------------------------------------------------------------------------
-/* Длительности секундных таймеров, с: START_TIMER_RTC(TIMER_RTC_x, TIME_RTC_x).
-   Значения стартовые - подберите под свои модули.                                  */
 #define TIME_RTC_BLE_DATA_INIT		(2u)
 #define TIME_RTC_BLE_DATA_SET			(60u)
 #define TIME_RTC_BLE_DATA_SLEEP		(30u)
 #define TIME_RTC_LORA_DATA_INIT		(3u)
-#define TIME_RTC_LORA_DATA_SET		(120u)
+#define TIME_RTC_LORA_DATA_SET			(120u)
 #define TIME_RTC_LORA_DATA_SLEEP	(60u)
-/* Держать питание/приём после принятого downlink (mac rx), с: окно RX2 +
-   запас; Lora_Receive() взводит TIMER_RTC_LORA_DATA_SLEEP этим значением. */
 #define TIME_RTC_LORA_DATA_SLEEP_AFTER_DL	(10u)
-#define TIME_RTC_LED_STATE_RUN_PULSE	(1u)	// пульс зеленого светодиода, с
-#define TIME_RTC_LED_STATE_RUN_PERIOD	(5u)	// период зеленого светодиода, с
-#define TIME_RTC_DISP_FLASHING_CHARGE	(1u)	// период мигания зарядки/ошибок на экране, с (Avis: TIME_RTC_DISP_FLASHING_ERR)
-/* Заставка/прогрев (SCREEN_START): сколько прибор стоит на стартовом экране до
-   перехода в рабочий режим (sys_state.power = DEVICE_TURNED_ON + SCREEN_MEASURE).
-   Таймер - TIMER_RTC_WARM, взводит Button_Run_Start() при включении прибора
-   (Menu_vector.c), проверяет Menu_Run(). В Avis этой паре соответствовал
-   TIME_RTC_WARM из Screen_status_flip/Warm_Screen_statuses.               */
+#define TIME_RTC_LED_STATE_RUN_PULSE	(1u)
+#define TIME_RTC_LED_STATE_RUN_PERIOD	(5u)
+#define TIME_RTC_DISP_FLASHING_CHARGE	(1u)
 #define TIME_RTC_START				(6u)
-#define TIME_RTC_DATA_EXCHANGE_END	(30u)	/* 30 сек без байтов -> окончание обмена */
-#define TIME_RTC_SOFT_RESET_PROGRAM	(2u)	/* 2 сек на завершение операций перед сбросом */
-/* Чередование страницы измерений со строкой ошибки (режим MEAS_ERR), с: пока
-   error_queue_count != 0, LCD_MeasureScreen() раз в TIME_RTC_DISP_FLASHING_ERR
-   секунд показывает вместо текущей страницы ошибку (и обратно). Таймер -
-   TIMER_RTC_DISP_FLASHING_ERR («Таймер переключения ошибок на экране»).   */
+#define TIME_RTC_DATA_EXCHANGE_END	(30u)
+#define TIME_RTC_SOFT_RESET_PROGRAM	(2u)
 #define TIME_RTC_DISP_FLASHING_ERR	(3u)
-/* Батарея (Avis): окно до АВТОВЫКЛЮЧЕНИЯ при критическом заряде
-   (TIMER_RTC_TURN_ON_BAT) и время показа заряда в ВЫКЛЮЧЕННОМ состоянии до
-   отпускания кнопки (TIMER_RTC_OFF_BAT_CRITICAL_LOW). */
-#define TIME_RTC_TURN_ON_BAT			(60u)	/* 1 мин до автовыключения     */
-#define TIME_RTC_OFF_BAT_CRITICAL_LOW	(6u)	/* 6 с: показ заряда в OFF     */
+#define TIME_RTC_TURN_ON_BAT			(60u)
+#define TIME_RTC_OFF_BAT_CRITICAL_LOW	(6u)
 //--------------------------------------------------------------------------------------------------------------
-/* Пороги сигнализации батареи, мВ (Li-ion) - заводские значения DefaultConfig(). */
 #define BAT_MAX_DEF				(4200u)
 #define BAT_MIN_DEF				(3300u)
-#define BAT_MIN                 (Sns_Cfg_struct.Config_common.battery_charge_volt_min)//
-#define BAT_MAX                 (Sns_Cfg_struct.Config_common.battery_charge_volt_max)//
-
+#define BAT_MIN                 (Sns_Cfg_struct.Config_common.battery_charge_volt_min)
+#define BAT_MAX                 (Sns_Cfg_struct.Config_common.battery_charge_volt_max)
 #define BAT_LIM_1_DEF			(3500u)
 #define BAT_LIM_2_DEF			(3400u)
-#define BAT_LIM_1               (Sns_Cfg_struct.Config_common.battery_charge_volt_lim_1)//
-#define BAT_LIM_2               (Sns_Cfg_struct.Config_common.battery_charge_volt_lim_2)//
+#define BAT_LIM_1               (Sns_Cfg_struct.Config_common.battery_charge_volt_lim_1)
+#define BAT_LIM_2               (Sns_Cfg_struct.Config_common.battery_charge_volt_lim_2)
 #define DEL_BAT_PERCENT         (100.0/(BAT_MAX - BAT_MIN))
 #define BAT_LIM_PERCENT(x)		((uint16_t)(x - BAT_MIN)*DEL_BAT_PERCENT)
 //--------------------------------------------------------------------------------------------------------------
-/* Данные измерительных каналов (добавлено автором) - РЕЗЕРВ под перенос
-   модели каналов с другого прибора (Avis/газоанализатор): экземпляр пока не
-   создан. SNS_DevChan_Type - ОДИН канал (номер, настройки, формула газа,
-   ошибки/пороги, концентрация), SNS_Dev_Type - свод устройства:
-   Sensor[COUNT_CHAN] + общие статусы/батарея/версии. Понадобятся модулям
-   измерения и слою индикации TFT_indicator.c (PLAN.md п.29, этапы 3-4);
-   до тех пор в SNS_CFG и во flash не участвуют.                            */
-// Биты Setting канала (авторские, из Avis DeviceSetting). Setting_channel по
-// BLE - 2 БАЙТА (решение автора, п.65): биты 8..12 в u8 не помещались,
-// SNS_DevChan_Type.Setting расширен до uint16.
 enum DEVICE_SETTING_CHAN
 {
 	BIT_SET_EC_SENSOR     = 8,
@@ -234,139 +204,92 @@ enum DEVICE_SETTING_CHAN
 	BIT_SET_UART_SENSOR   = 11,
 	BIT_SET_TK_SENSOR     = 12,
 };
-
-//--------------------------------------------------------------------------------------------------------------
-// Единицы измерения и дискретизация канала (авторские маски из Avis): в
-// Setting ДВЕ пары полей - «основная» (BASIC: единицы биты 2-3, дискретность
-// биты 6-7) и «дисплейная» (DISP: единицы биты 0-1, дискретность биты 4-5).
-#define MEASURE_CONC_PPM        (0)                     // Измерения в ppm
-#define MEASURE_CONC_MG_M3      (1)                     // Измерения в мг/м3
-#define MEASURE_CONC_NKPR       (2)                     // Измерения в НКПР
-#define MEASURE_CONC_OB_D       (3)                     // Измерения в об/д
-//--------------------------------------------------------------------------------------------------------------
-#define MEASURE_MASK            (0x0003)                // Маска измерений (DISP)
-#define MEASURE_DISK            (0x0030)                // Маска дискретизации (DISP)
-#define OFFSET_DISK             (4)                     // Смещение маски дискретизации
-#define MEASURE_OFFSET_BASIC    (2)                     // Смещение маски основной единицы измерения
-#define MEASURE_MASK_BASIC      (0x000C)                // Маска измерений (BASIC)
-#define MEASURE_DISK_BASIC      (0x00C0)                // Маска дискретизации (BASIC)
-
-// Селектор пары полей для calculating_the_discreteness (в Avis - num1).
+#define MEASURE_CONC_PPM        (0)
+#define MEASURE_CONC_MG_M3      (1)
+#define MEASURE_CONC_NKPR       (2)
+#define MEASURE_CONC_OB_D       (3)
+#define MEASURE_MASK            (0x0003)
+#define MEASURE_DISK            (0x0030)
+#define OFFSET_DISK             (4)
+#define MEASURE_OFFSET_BASIC    (2)
+#define MEASURE_MASK_BASIC      (0x000C)
+#define MEASURE_DISK_BASIC      (0x00C0)
 enum {
-	MEASURE_SEL_BASIC = 0,      // основная единица/дискретность (RF/журнал/пороги)
-	MEASURE_SEL_DISP  = 1,      // дисплейная (индикация)
+	MEASURE_SEL_BASIC = 0,
+	MEASURE_SEL_DISP  = 1,
 };
 
-typedef struct//
+typedef struct
 {
 	uint8_t           	channel;
-	uint16_t	        Setting;													// DEVICE_SETTING_CHAN + MEASURE_* (2 байта по BLE, решение автора)
-	uint16_t			num_formula_gas;										// Номер формулы газа
-	uint32_t            StateErr;                                               // Ошибки, пороги
-	float               ConcentrationVal;                                       // Концентрация
+	uint16_t	        Setting;
+	uint16_t			num_formula_gas;
+	uint32_t            StateErr;
+	float               ConcentrationVal;
 }SNS_DevChan_Type;
 
-typedef struct//
+typedef struct
 {
 	SNS_DevChan_Type	Sensor[COUNT_CHAN];
 	uint16_t 			dev_id;
-	uint32_t            State;                                                  // Состояние системы(Общий)
-	uint32_t            StateErr;                                               // Ошибки
+	uint32_t            State;
+	uint32_t            StateErr;
 	uint16_t            battery_charge_percent;
-	uint16_t            HardwareVersion;                                        // Аппаратная версия
+	uint16_t            HardwareVersion;
 	uint16_t            FirmwareVersion;
 }SNS_Dev_Type;
 
 //--------------------------------------------------------------------------------------------------------------
-/* Типы оборудования */
 typedef enum
 {
   CONNECT_NO = 0,
-  CONNECT_DEV_BEACON,       /* маяки                                         */
-  CONNECT_DEV_PPE,          /* СИЗ                                           */
-  CONNECT_DEV_BRACELET,     /* браслет (пульсометр)                          */
-  CONNECT_DEV_GAS,        	/* газоанализатор                                */
+  CONNECT_DEV_BEACON,
+  CONNECT_DEV_PPE,
+  CONNECT_DEV_BRACELET,
+  CONNECT_DEV_GAS,
   CONNECT_DEV_COUNT
 } connect_dev_type_t;
 
 #define CONNECT_DEV_MAC_EDIT(dev) \
   (((dev) == CONNECT_DEV_PPE) || ((dev) == CONNECT_DEV_BRACELET))
 
-//--------------------------------------------------------------------------------------------------------------
-// Функция перевода вывода дискретности по настройкам.
-// Возврат: 1/10/100/1000; 0 = степень вне диапазона (невалидные биты дискретности).
-// ОПРЕДЕЛЕНИЕ - shared_types.c
 extern uint16_t calculating_the_discreteness(uint16_t device_setting, uint16_t sel);
 
 //--------------------------------------------------------------------------------------------------------------
-/* ТЕЛЕМЕТРИЯ BLE-ОКРУЖЕНИЯ - хранилище данных, которые BLE-модуль читает
-   из эфира и которые затем уходят в КОНТЕЙНЕРНЫЕ блоки LoRa v4
-   (Mirax-Lora-protocol-v4.md пп. 4.6-4.7) и в TYPE_STATIC (п. 6):
-   - beacons[]  -> блок BLEBeacons (бит 8 ContainerMask): видимые маяки нашей
-     инфраструктуры (ShortID из рекламы + RSSI + состояние заряда); раскладка
-     ble_beacon_t БАЙТ-В-БАЙТ как ble_beacon_t LoRa v4 (4 байта);
-   - ppe[]      -> блок PPE (бит 7): единицы СИЗ (тип/серийник для TYPE_STATIC,
-     присутствие и заряд для динамики);
-   - gas_*      -> секция под-устройства AVIS (SUB_TYPE_GAS): признак "данные
-     свежие" и серийник (0 = legacy-пакет Avis без серийника).
-   Заполняет Ble_vector.c (CONFIG_BLE), читает Lora_S7678S.c (CONFIG_LORA) -
-   поэтому типы/экземпляр живут ЗДЕСЬ, вне обоих CONFIG. Экземпляр -
-   main_vector.c. Свежесть: потребитель сравнивает *_ms (GetTick, мс) с
-   BLE_TELEMETRY_TTL_MS. Протокол BLE - docs/Mirax-Ble-protocol-v1.md.       */
+// BLE размеры/константы (типы данных - в Ble_vector.h)
 #define BLE_BEACONS_MAX		(16u)
-#define SNS_BLE_NID_MAX		(2u)	// число namespace-фильтров маяков (AT+NID)	// маяков в хранителе (ограничение блока LoRa)
-#define BLE_PPE_MAX			(8u)	// единиц СИЗ (LoRa v4: PresenceMask 8 бит)
-#define BLE_TELEMETRY_TTL_MS	(300000u)	// 5 мин: данные старше - не свежие
+#define BLE_PPE_MAX			(8u)
+#define SNS_BLE_NID_MAX		(2u)
+#define BLE_TELEMETRY_TTL_MS	(300000u)
 
+#if !CONFIG_BLE
+// При выключении конфигурации с CONFIG_BLE, что бы не вылазили ошибки при сборке, продублировали тут при !CONFIG_BLE
 typedef struct
 {
-	uint16_t	ShortID;	// короткий ID маяка из рекламы (minor/instance)
-	int8_t		Rssi;		// уровень сигнала, дБм
-	uint8_t		Battery;	// заряд маяка: 0 разряжен, 1 предупреждение, 2 норма
-	uint8_t		age;	// возраст маяка из SCAN age=
-} __attribute__ ((__packed__)) ble_beacon_t;	// 4 байта = ble_beacon_t LoRa v4
-
-typedef struct
-{
-	uint8_t		PpeType;	// тип СИЗ (LoRa v4 приложение: 0 каска, 1 привязь...)
-	uint16_t	Serial;		// заводской идентификатор единицы (для TYPE_STATIC)
-	uint8_t		Charge;		// заряд: 0 разряжен, 1 предупреждение, 2 норма
-	int8_t		Rssi;		// уровень сигнала, дБм
-	uint8_t		Present;	// 1 = метка видна сейчас (присутствует/надета)
-} __attribute__ ((__packed__)) ble_ppe_item_t;
-
-typedef struct
-{
-	ble_beacon_t	beacons[BLE_BEACONS_MAX];	// видимые маяки (пакет BLE_PKT_BEACONS)
-	uint8_t			beacon_count;
-	uint32_t		beacon_ms;					// GetTick() последнего обновления
-	ble_ppe_item_t	ppe[BLE_PPE_MAX];			// единицы СИЗ (пакет BLE_PKT_PPE)
-	uint8_t			ppe_count;
-	uint32_t		ppe_ms;
-	uint8_t			gas_online;					// 1 = AVIS подключён/данные свежие
-	uint32_t		gas_ms;						// GetTick() последнего пакета AVIS
-	uint16_t		gas_serial;					// серийник AVIS (0 = legacy, TODO)
-	/* --- браслет (пульсометр) -------------------------------------------------
-	   В BLE-протоколе v1 это DevType 3 (п.5: таблица MAC задаётся конфигуратором,
-	   приём - MSDGETALL/ADV), а Ble_vector.c пока разбирает GAS/SUBDEV/BEACONS/
-	   PPE/AGG, то есть транспорт браслета ещё не реализован. Поля заведены, чтобы
-	   статус «Нет браслета» (Alert_vector) заработал сразу, как только появится
-	   парсер: достаточно обновлять bracelet_online/bracelet_ms при приёме пакета. */
-	uint8_t			bracelet_online;			// 1 = браслет на связи (данные свежие)
-	uint32_t		bracelet_ms;					// GetTick() последнего пакета браслета
-	uint16_t		bracelet_serial;			// серийный номер браслета
-	uint8_t			bracelet_battery;			// заряд, % (0xFF = нет данных)
-	/* --- СВОЙ BLE-модуль (состояние прибора, а не окружения) ------------------
-	   MAC читается у модуля командой AT+BLEADDR? (Ble_vector.c, CMD_BLEADDR)
-	   и дублируется сюда, чтобы карта регистров (Command_vector.c, in_map) не
-	   зависела от CONFIG_BLE. own_mac_valid = 0, пока ответ не получен
-	   (own_mac при этом = нули).                                              */
-	uint8_t			own_mac[6];					// MAC своего BLE-модуля
-	uint8_t			own_mac_valid;				// 1 = MAC считан с модуля
-	/* --- Подключённое под-устройство (AVIS) ---------------------------------- */
+	ble_beacon_t	beacons[BLE_BEACONS_MAX];
+	uint8_t		beacon_count;
+	uint8_t		beacons_dirty;
+	uint32_t	beacons_ms;
+	uint32_t	beacon_seen_ms[BLE_BEACONS_MAX];
+	ble_ppe_item_t	ppe[BLE_PPE_MAX];
+	uint8_t		ppe_count;
+	uint8_t		ppe_dirty;
+	uint32_t	ppe_ms;
+	uint32_t	ppe_seen_ms[BLE_PPE_MAX];
+	uint8_t		gas_online;
+	uint8_t		gas_dirty;
+	uint32_t	gas_ms;
+	uint16_t	gas_serial;
+	ble_bracelet_t	bracelet;
+	uint8_t		bracelet_dirty;
+	uint32_t	bracelet_ms;
+	uint8_t		own_mac[6];
+	uint8_t		own_mac_valid;
 	SNS_Dev_Type	Connected_device;
-} BLE_TELEMETRY;
-extern BLE_TELEMETRY		Ble_telemetry;
+} ble_stage_t;
+
+extern ble_stage_t		Ble_telemetry;
+#endif
 
 typedef struct//
 {
