@@ -93,6 +93,13 @@ extern "C" {
 #define BLE_RES_OK				("OK")
 #define BLE_RES_ERROR			("ERROR")
 
+// Маска ожидаемых устройств комплекта (используется в mac_missing).
+// Биты: BLE_DEV_EXPECT_PPE/GAS/BRACELET — библиотеку BLE, Alert берёт
+// готовое и SET/CLEAR ALERT_* биты без TTL-логики.
+#define BLE_DEV_EXPECT_PPE       (0x0001u)
+#define BLE_DEV_EXPECT_GAS       (0x0002u)
+#define BLE_DEV_EXPECT_BRACELET  (0x0004u)
+
 // Период опроса модема (мс) — тестовое значение
 #define BLE_POLL_PERIOD_MS		(2000u)
 // При инициализации брать MAC из ручных массивов внутри Ble_vector.c
@@ -311,7 +318,7 @@ typedef struct {
 	ble_input_t input;                      // было ble_in
 	ble_stage_t stg;                        // было ble_stg
 	ble_parse_result_t parse_res;           // было ble_parse_res
-	uint8_t mac_missing;                    // info: биты ALERT_DEV_EXPECT_* без MAC
+	uint8_t mac_missing;                    // info: биты BLE_DEV_EXPECT_* без MAC
 	uint8_t reg_gas;
 	uint8_t reg_bracelet;
 	uint8_t reg_ppe;
@@ -370,7 +377,7 @@ extern void Ble_UpdateInputData(void);
 extern void Ble_Control_States_Update(void);
 
 // --- Состав комплекта для статусов «Нет СИЗ/ГА/браслета» (Alert_vector) -----
-// Маска битов ALERT_DEV_EXPECT_* (Alert_vector.h): какие устройства прибор
+// Маска битов BLE_DEV_EXPECT_*: какие устройства прибор
 // ДОЛЖЕН видеть. Решение автора - брать состав АВТОМАТИЧЕСКИ из MAC-таблицы
 // BLE-модуля (docs/Mirax-Ble-protocol-v1.md п.5): таблицу задаёт конфигуратор
 // командой MACSET, читается она MSDGETALL, в записи есть DevType (1 маяк,

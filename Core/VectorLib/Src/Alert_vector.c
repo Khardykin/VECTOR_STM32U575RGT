@@ -1327,76 +1327,52 @@ static void status_bits_tick(void)
  * ============================================================================ */
 
 #if CONFIG_BLE
-/* Статус «нет X»: взводится, если устройство ОЖИДАЕТСЯ (MAC-таблица BLE-модуля
-   и/или Config_common.Devices_Expected) и его данные не свежие; снимается,
-   когда связь восстановилась (пакеты снова приходят) ИЛИ устройство удалено из
-   таблицы/настроек (бит сброшен) - требование автора п.3. Индикация у таких
-   статусов не снимается кнопкой (ack_button = 0).                          */
+/* Статус «нет X»: берём mac_missing из ble_state (заполняется в
+   ble_publish_presence по факту отсутствия пакета от устройства из
+   MAC-таблицы). Только SET/CLEAR битов — без TTL, без вычислений.
+   BLE_DEV_EXPECT_* — из Ble_vector.h (библиотека BLE),
+   ST_COMMON_BIT_NO_* — SET/CLEAR в Config_common.StateErr.           */
 static void device_presence_tick(void)
 {
-  /* Состав комплекта (решение автора) - АВТОМАТИЧЕСКИ из MAC-таблицы
-     BLE-модуля (Ble_ExpectedDevices, DevType 2/3/4), а поле конфига
-     Devices_Expected - ручное дополнение/переопределение: объединяем по ИЛИ. */
-  const uint16_t expected = (uint16_t)(Sns_Cfg_struct.Config_common.Devices_Expected |
-                                       Ble_ExpectedDevices());
-  uint32_t now = GetTick();
-  uint8_t ppe_ok   = 0u;
-  uint8_t gas_ok   = 0u;
-  uint8_t brsl_ok  = 0u;
+	const uint8_t missing = ble_state.mac_missing;
+	const uint16_t expected = (uint16_t)(Sns_Cfg_struct.Config_common.Devices_Expected |
+	                                     Ble_ExpectedDevices());
 
-  /* СИЗ: есть принятые метки и хотя бы одна помечена «надета/присутствует»,
-     данные не старше ALERT_DEV_STALE_MS.                                    */
-  if ((expected & ALERT_DEV_EXPECT_PPE) != 0u)
-  {
-    uint8_t i;
-    if (((uint32_t)(now - Ble_telemetry.ppe_ms) <= ALERT_DEV_STALE_MS) &&
-        (Ble_telemetry.ppe_count > 0u))
-    {
-      for (i = 0u; i < Ble_telemetry.ppe_count; i++)
-      {
-        if (Ble_telemetry.ppe[i].Present != 0u) { ppe_ok = 1u; break; }
-      }
-    }
-    if (ppe_ok != 0u) { do{Sys_Cfg_Lock();CLEAR_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_NO_PPE);Sys_Cfg_Unlock();}while(0); } else { do{Sys_Cfg_Lock();SET_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_NO_PPE);Sys_Cfg_Unlock();}while(0); }
-  }
-  else
-  {
-    do{Sys_Cfg_Lock();CLEAR_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_NO_PPE);Sys_Cfg_Unlock();}while(0);      /* удалено из настроек - индикация прекращается */
-  }
+	/* СИЗ: mac_missing |= BLE_DEV_EXPECT_PPE если нет хотя бы одного
+	   зарегистрированного СИЗ (Present=0).                          */
+	if ((expected & BLE_DEV_EXPECT_PPE) != 0u) {
+		if ((missing & BLE_DEV_EXPECT_PPE) != 0u) {
+			do { Sys_Cfg_Lock(); SET_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_NO_PPE); Sys_Cfg_Unlock(); } while (0);
+		} else {
+			do { Sys_Cfg_Lock(); CLEAR_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_NO_PPE); Sys_Cfg_Unlock(); } while (0);
+		}
+	} else {
+		do { Sys_Cfg_Lock(); CLEAR_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_NO_PPE); Sys_Cfg_Unlock(); } while (0);
+	}
 
-  /* Газоанализатор (AVIS): флаг «данные свежие» из BLE-телеметрии.           */
-  if ((expected & ALERT_DEV_EXPECT_GAS) != 0u)
-  {
-    if ((Ble_telemetry.gas_online != 0u) &&
-        ((uint32_t)(now - Ble_telemetry.gas_ms) <= ALERT_DEV_STALE_MS))
-    {
-      gas_ok = 1u;
-    }
-    if (gas_ok != 0u) { do{Sys_Cfg_Lock();CLEAR_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_NO_GAS);Sys_Cfg_Unlock();}while(0); } else { do{Sys_Cfg_Lock();SET_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_NO_GAS);Sys_Cfg_Unlock();}while(0); }
-  }
-  else
-  {
-    do{Sys_Cfg_Lock();CLEAR_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_NO_GAS);Sys_Cfg_Unlock();}while(0);
-  }
+	/* Газоанализатор (AVIS): mac_missing |= BLE_DEV_EXPECT_GAS если
+	   gas_online=0.                                                   */
+	if ((expected & BLE_DEV_EXPECT_GAS) != 0u) {
+		if ((missing & BLE_DEV_EXPECT_GAS) != 0u) {
+			do { Sys_Cfg_Lock(); SET_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_NO_GAS); Sys_Cfg_Unlock(); } while (0);
+		} else {
+			do { Sys_Cfg_Lock(); CLEAR_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_NO_GAS); Sys_Cfg_Unlock(); } while (0);
+		}
+	} else {
+		do { Sys_Cfg_Lock(); CLEAR_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_NO_GAS); Sys_Cfg_Unlock(); } while (0);
+	}
 
-  /* Браслет (пульсометр): телеметрия заведена (bracelet_online/bracelet_ms),
-     но приём ещё не реализован - в BLE-протоколе v1 это DevType 3 (таблица
-     MAC/MSDGETALL, п.5), а Ble_vector.c пока разбирает GAS/SUBDEV/BEACONS/
-     PPE/AGG. Как только парсер появится - статус заработает без правок
-     Alert_vector. Не ожидается (бит не выставлен) -> статуса нет.           */
-  if ((expected & ALERT_DEV_EXPECT_BRACELET) != 0u)
-  {
-    if ((Ble_telemetry.bracelet.online != 0u) &&
-        ((uint32_t)(now - Ble_telemetry.bracelet_ms) <= ALERT_DEV_STALE_MS))
-    {
-      brsl_ok = 1u;
-    }
-    if (brsl_ok != 0u) { do{Sys_Cfg_Lock();CLEAR_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_NO_BRACELET);Sys_Cfg_Unlock();}while(0); } else { do{Sys_Cfg_Lock();SET_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_NO_BRACELET);Sys_Cfg_Unlock();}while(0); }
-  }
-  else
-  {
-    do{Sys_Cfg_Lock();CLEAR_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_NO_BRACELET);Sys_Cfg_Unlock();}while(0);
-  }
+	/* Браслет: mac_missing |= BLE_DEV_EXPECT_BRACELET если
+	   bracelet.online=0.                                               */
+	if ((expected & BLE_DEV_EXPECT_BRACELET) != 0u) {
+		if ((missing & BLE_DEV_EXPECT_BRACELET) != 0u) {
+			do { Sys_Cfg_Lock(); SET_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_NO_BRACELET); Sys_Cfg_Unlock(); } while (0);
+		} else {
+			do { Sys_Cfg_Lock(); CLEAR_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_NO_BRACELET); Sys_Cfg_Unlock(); } while (0);
+		}
+	} else {
+		do { Sys_Cfg_Lock(); CLEAR_STATUS_COMMON_ERR_BIT(ST_COMMON_BIT_NO_BRACELET); Sys_Cfg_Unlock(); } while (0);
+	}
 }
 #endif /* CONFIG_BLE */
 

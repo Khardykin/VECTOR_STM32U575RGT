@@ -401,7 +401,7 @@ typedef struct//
   uint16_t              Immobility_Window_s;    // сек без движения -> статус «неподвижность» + индикация
   uint16_t              Immobility_PreAlarm_s;  // сек на реакцию сотрудника; истекло -> инцидент на сервер
   uint16_t              Immobility_Ths_mg;      // порог движения, мг (0 = ALERT_MOTION_THS_MG_DEF)
-  uint16_t              Devices_Expected;       // маска ALERT_DEV_EXPECT_*: СИЗ/ГА/браслет в настройках трекера
+  uint16_t              Devices_Expected;       // маска BLE_DEV_EXPECT_*: СИЗ/ГА/браслет в настройках трекера
   uint16_t              Alert_Flags;            // биты ALERT_CFG_*: мастер-режим, звук при неподвижности
   uint16_t              Reserve[4];
 }SNS_CFG_Type_common; //Общая струкрутра для сенсоров

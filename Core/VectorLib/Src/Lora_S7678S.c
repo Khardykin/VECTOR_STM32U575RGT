@@ -357,8 +357,7 @@ void Lora_UpdateInputData(void)
     tel_snap = Ble_telemetry;
     TX_RESTORE;
 
-    gas_fresh = (uint8_t)((tel_snap.gas_online != 0u) &&
-                ((GetTick() - tel_snap.gas_ms) <= BLE_TELEMETRY_TTL_MS));
+    gas_fresh = tel_snap.gas_online;
 
     lora_in.unix_time = (uint32_t)(Sns_Cfg_struct.Working_data.working_hours_offset
                                  + Sns_Cfg_struct.Working_data.working_hours);
@@ -404,16 +403,10 @@ void Lora_UpdateInputData(void)
     }
 
     /* ---- СИЗ (PPE) и маяки: готовность данных ----
-       Хранилище - Ble_telemetry (заполняет Ble_vector.c из BLE-пакетов:
-       beacons[]/beacon_count/beacon_ms, ppe[]/ppe_count/ppe_ms); у LoRa свои
-       буферы, которые драйвят штатные сеттеры (Lora_AddBleBeacon,
-       Lora_SetPPEEnabledMask/SetPPEDescriptor/SetPPEState) - ЗДЕСЬ
-       единственное место, которое их вызывает (раз в секунду). Готовность =
-       данные есть И свежие (TTL 5 мин, как у газа); устарели/пусто ->
-       очистка -> блоки PPE/BLEBeacons в uplink НЕ формируются
-       («нет данных - нет блока», v4 §4.6-4.7).                            */
-    if ((tel_snap.beacon_count != 0u) &&
-        ((GetTick() - tel_snap.beacon_ms) <= BLE_TELEMETRY_TTL_MS)) {
+        Хранилище - Ble_telemetry (заполняет Ble_vector.c из BLE-пакетов).
+        У BLE уже вычислены Present/gas_online/beacon_count с TTL.
+        LoRa просто копирует — без повторных проверок TTL.               */
+    if (tel_snap.beacon_count != 0u) {
         uint8_t bn = tel_snap.beacon_count;
 
         if (bn > LORA_MAX_BLE_BEACONS) { bn = LORA_MAX_BLE_BEACONS; }
@@ -428,8 +421,7 @@ void Lora_UpdateInputData(void)
         Lora_ClearBleBeacons();
     }
 
-    if ((tel_snap.ppe_count != 0u) &&
-        ((GetTick() - tel_snap.ppe_ms) <= BLE_TELEMETRY_TTL_MS)) {
+    if (tel_snap.ppe_count != 0u) {
         uint8_t mask     = 0;
         uint8_t presence = 0;
         uint8_t charges[LORA_MAX_PPE];
@@ -454,6 +446,20 @@ void Lora_UpdateInputData(void)
     else {
         Lora_SetPPEEnabledMask(0);
         Lora_ClearPPEState();
+    }
+
+    /* ---- Браслет (пульсометр): данные из Ble_telemetry.bracelet ----
+        online=1 → данные свежие (TTL посчитан в BLE).
+        Просто копируем в pulse_state — без повторных проверок.       */
+    if (tel_snap.bracelet.online != 0u) {
+        Lora_SetPulseData(tel_snap.bracelet.battery,
+                          tel_snap.bracelet.pulse,
+                          tel_snap.bracelet.spo2_flags);
+        pulse_state.present = 1u;
+        pulse_state.serial  = tel_snap.bracelet.serial;
+    }
+    else {
+        pulse_state.present = 0u;
     }
 }
 
@@ -1026,16 +1032,6 @@ void Lora_AddContainerEvent(uint8_t event_type, uint8_t severity, int16_t value)
     rec->Value     = value;
 
     container_event_log.count++;
-}
-
-void Lora_SetPulsePresent(uint8_t present)
-{
-    pulse_state.present = present ? 1 : 0;
-}
-
-void Lora_SetPulseSerial(uint16_t serial)
-{
-    pulse_state.serial = serial;
 }
 
 void Lora_SetPulseData(uint8_t battery_percent, uint8_t heart_rate, uint8_t spo2_percent)

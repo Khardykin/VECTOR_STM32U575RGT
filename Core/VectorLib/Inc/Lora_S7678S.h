@@ -563,8 +563,6 @@ extern uint8_t  Lora_AddBleBeacon(uint16_t short_id, int8_t rssi, uint8_t batter
 extern void     Lora_AddContainerEvent(uint8_t event_type, uint8_t severity, int16_t value);
 
 // Pulse (опционально)
-extern void     Lora_SetPulsePresent(uint8_t present);
-extern void     Lora_SetPulseSerial(uint16_t serial);
 extern void     Lora_SetPulseData(uint8_t battery_percent, uint8_t heart_rate, uint8_t spo2_percent);
 
 #if CONFIG_GPS
