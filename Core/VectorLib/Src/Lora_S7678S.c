@@ -311,6 +311,14 @@ typedef struct {
 } lora_channel_in_t;
 
 typedef struct {
+    uint16_t serial;
+    uint8_t  battery;
+    uint16_t pulse;
+    uint8_t  spo2_flags;
+    uint8_t  online;
+} bracelet_t;
+
+typedef struct {
     uint32_t unix_time;         /* ЧАСЫ: Working_data offset + working_hours, с     */
     uint8_t  battery_pct;       /* заряд трекера, % (sensors_status, MAX17048)      */
     uint16_t period_norm_s;     /* период обычной передачи, с (мл.байт ×10)         */
@@ -318,7 +326,7 @@ typedef struct {
     uint16_t cfg_flags;         /* снимок Lora_Config_Flags (класс/регион/DR/gpsfix)*/
     uint32_t serial;            /* (SerialHi<<16)|SerialLo - основа DevEUI          */
     uint8_t  hw_ver;            /* Config_common.HardwareVersion                    */
-    uint8_t  gas_present;       /* 1 = AVIS подключён и данные свежие (TTL)         */
+    uint8_t  gas_online;        /* 1 = AVIS подключён и данные свежие (TTL)         */
     uint8_t  gas_chan_count;    /* активных каналов AVIS («как BLE прислал», ≤8)    */
     uint8_t  gas_dev_charge;    /* заряд ГАЗоанализатора, % (Ble_telemetry.Connected_device)      */
     uint16_t gas_serial;        /* серийник AVIS (Ble_telemetry.gas_serial; 0=legacy)*/
@@ -331,19 +339,15 @@ typedef struct {
     ble_beacon_t beacons[BLE_BEACONS_MAX]; /* маяки (ShortID, Rssi, Battery)   */
     uint8_t  ppe_count;         /* количество СИЗ в таблице (BLE_PPE_MAX)            */
     ble_ppe_item_t ppe[BLE_PPE_MAX];  /* СИЗ (PpeType, Serial, Present, Charge) */
-    uint8_t  bracelet_online;   /* 1 = браслет подключён и данные свежие (TTL)       */
-    uint8_t  bracelet_battery;  /* заряд браслета, %                                  */
-    uint16_t bracelet_pulse;    /* пульс браслета, уд/мин                             */
-    uint8_t  bracelet_spo2;     /* spo2_flags браслета                                */
-    uint16_t bracelet_serial;   /* серийник браслета (ble_bracelet_t.serial)         */
+    bracelet_t bracelet;        /* браслет (pulse/charge/spo2 — как в ble_bracelet_t) */
 } lora_input_t;
 
 static lora_input_t lora_in = {0};
 
 void Lora_UpdateInputData(void)
 {
-    /* Свежесть AVIS: gas_present взводит Ble_vector.c, TTL = BLE_TELEMETRY_TTL_MS.
-       До переноса BLE gas_present=0 -> gas_chan_count=0, все каналы недействительны
+    /* Свежесть AVIS: gas_online взводит Ble_vector.c, TTL = BLE_TELEMETRY_TTL_MS.
+       До переноса BLE gas_online=0 -> gas_chan_count=0, все каналы недействительны
        -> карта сенсоров пуста и газовые блоки-секции НЕ формируются (правило
        «нет данных - нет блока», PLAN п.53).
        МНОГОТОЧНОСТЬ (п.65): BLE-поток пишет Ble_telemetry.Connected_device/Ble_telemetry
@@ -373,8 +377,8 @@ void Lora_UpdateInputData(void)
                       | (uint32_t)Sns_Cfg_struct.Config_common.SerialLo;
     lora_in.hw_ver    = (uint8_t)Sns_Cfg_struct.Config_common.HardwareVersion;
 
-    /* --- AVIS (GAS): gas_present = 1 если свежий (TTL в BLE) --- */
-    lora_in.gas_present    = tel_snap.gas_online;
+    /* --- AVIS (GAS): gas_online = 1 если свежий (TTL в BLE) --- */
+    lora_in.gas_online    = tel_snap.gas_online;
     lora_in.gas_dev_charge = (uint8_t)((dev_snap.battery_charge_percent > 100u)
                                        ? 100u : dev_snap.battery_charge_percent);
     lora_in.gas_serial     = tel_snap.gas_serial;
@@ -385,7 +389,7 @@ void Lora_UpdateInputData(void)
         uint16_t disc;
 
         lora_in.chan[chan].channel         = src->channel;
-        /* канал действителен: AVIS жив (gas_present) + BLE прислал этот индекс
+        /* канал действителен: AVIS жив (gas_online) + BLE прислал этот индекс
            (channel==chan; у отсутствующих Ble_vector пишет 0xFF) + индекс
            влезает в маску SensorsEnabled (≤8, v4 §6).                       */
         lora_in.chan[chan].valid           = (uint8_t)((tel_snap.gas_online != 0u) &&
@@ -416,12 +420,12 @@ void Lora_UpdateInputData(void)
         lora_in.beacons[i] = tel_snap.beacons[i];
     }
 
-    /* --- СИЗ (PPE): ВСЕ слоты от 0 до BLE_PPE_MAX-1,
-        даже если MAC не вписан в таблицу.
-        Пустой слот = Present=0, Charge=0xFF.                  */
-    lora_in.ppe_count = BLE_PPE_MAX;
+    /* --- СИЗ (PPE): ВСЕ слоты от 0 до tel_snap.ppe_count-1,
+        каждый слот — свой бит в PresenceMask (протокол v4 §4.6).
+        Пустые слоты (не определён) = Present=0, Charge=0xFF.       */
+    lora_in.ppe_count = tel_snap.ppe_count;
     for (i = 0; i < BLE_PPE_MAX; i++) {
-        if (i < tel_snap.ppe_count) {
+        if (i < lora_in.ppe_count) {
             lora_in.ppe[i] = tel_snap.ppe[i];
         }
         else {
@@ -434,11 +438,11 @@ void Lora_UpdateInputData(void)
     }
 
     /* --- Браслет (пульсометр): online=1 → данные свежие (TTL в BLE) --- */
-    lora_in.bracelet_online = tel_snap.bracelet.online;
-    lora_in.bracelet_battery = tel_snap.bracelet.battery;
-    lora_in.bracelet_pulse   = tel_snap.bracelet.pulse;
-    lora_in.bracelet_spo2    = tel_snap.bracelet.spo2_flags;
-    lora_in.bracelet_serial  = tel_snap.bracelet.serial;
+    lora_in.bracelet.online  = tel_snap.bracelet.online;
+    lora_in.bracelet.battery = tel_snap.bracelet.battery;
+    lora_in.bracelet.pulse   = tel_snap.bracelet.pulse;
+    lora_in.bracelet.spo2_flags = tel_snap.bracelet.spo2_flags;
+    lora_in.bracelet.serial  = (uint16_t)(tel_snap.bracelet.serial & 0xFFFFu);
 }
 
 //===========================================================================================================================
@@ -1624,10 +1628,10 @@ static void Lora_CompleteDataSet(str_lora_data_set_t *data_set)
        («нет данных - нет блока», v4 §5): пустая секция с дублем батареи
        трекера больше не формируется. LORA_INCLUDE_GAS_SUB_BATTERY правит
        лишь байт заряда ВНУТРИ секции. */
-    bool gas_sub_possible = (lora_in.gas_present != 0u);
+    bool gas_sub_possible = (lora_in.gas_online != 0u);
 
 #if LORA_INCLUDE_PULSE_SUBDEVICE
-    bool pulse_sub_possible = (lora_in.bracelet_online != 0u);
+    bool pulse_sub_possible = (lora_in.bracelet.online != 0u);
 #else
     bool pulse_sub_possible = false;
 #endif
@@ -2158,13 +2162,13 @@ static void Lora_CompleteDataSet(str_lora_data_set_t *data_set)
         uint8_t sub_mask = 0;
 
         sub_mask |= SUB_MASK_PULSE_BATTERY;
-        buf[offset++] = lora_in.bracelet_battery;
+        buf[offset++] = lora_in.bracelet.battery;
 
         sub_mask |= SUB_MASK_PULSE_HEART_RATE;
-        buf[offset++] = lora_in.bracelet_pulse;
+        buf[offset++] = lora_in.bracelet.pulse;
 
         sub_mask |= SUB_MASK_PULSE_SPO2;
-        buf[offset++] = lora_in.bracelet_spo2;
+        buf[offset++] = lora_in.bracelet.spo2_flags;
 
         buf[sub_id_pos] = SUB_ID_PULSE_DEFAULT;
         buf[sub_mask_pos] = sub_mask;
@@ -2253,13 +2257,13 @@ static void Lora_CompleteDataSet_1(void)
     uint8_t sub_count = 0;
 
 #if LORA_INCLUDE_PULSE_SUBDEVICE
-    // Pulse subdevice — из lora_in.bracelet_online
-    if (lora_in.bracelet_online != 0u && ((offset + 5) <= sizeof(lora_static_payload))) {
+    // Pulse subdevice — из lora_in.bracelet.online
+    if (lora_in.bracelet.online != 0u && ((offset + 5) <= sizeof(lora_static_payload))) {
         buf[offset++] = SUB_ID_PULSE_DEFAULT;
         buf[offset++] = SUB_TYPE_PULSE;
 
-        buf[offset++] = (uint8_t)(lora_in.bracelet_serial & 0x00FF);
-        buf[offset++] = (uint8_t)((lora_in.bracelet_serial >> 8) & 0x00FF);
+        buf[offset++] = (uint8_t)(lora_in.bracelet.serial & 0x00FF);
+        buf[offset++] = (uint8_t)((lora_in.bracelet.serial >> 8) & 0x00FF);
 
         buf[offset++] = 0; // CfgLen
 
