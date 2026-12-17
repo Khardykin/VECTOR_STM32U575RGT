@@ -435,6 +435,7 @@ static void ble_publish_presence(void)
 	uint32_t now = GetTick();
 	uint8_t i;
 	uint8_t rp = 0u;
+	uint8_t reg_mask = 0u;
 	uint32_t min_seen = 0u;
 	uint8_t missing = 0u;
 
@@ -453,6 +454,7 @@ static void ble_publish_presence(void)
 		ble_state.stg.ppe[ord].Present = fresh ? 1u : 0u;
 		if ((min_seen == 0u) || (seen < min_seen)) { min_seen = seen; }
 		rp++;
+		reg_mask |= (uint8_t)(1u << ord);
 		if (fresh == 0u) { missing |= BLE_DEV_EXPECT_PPE; }
 	}
 	ble_state.stg.ppe_count = rp;

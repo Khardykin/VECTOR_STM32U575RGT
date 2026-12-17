@@ -339,6 +339,8 @@ typedef struct {
     ble_beacon_t beacons[BLE_BEACONS_MAX]; /* маяки (ShortID, Rssi, Battery)   */
     uint8_t  ppe_count;         /* количество СИЗ в таблице (BLE_PPE_MAX)            */
     ble_ppe_item_t ppe[BLE_PPE_MAX];  /* СИЗ (PpeType, Serial, Present, Charge) */
+    uint8_t  ppe_presence;      /* PresenceMask: бит k = k-й слот СИЗ присутствует */
+    uint8_t  ppe_charge_count;  /* число присутствующих СИЗ (для charge-блока)   */
     bracelet_t bracelet;        /* браслет (pulse/charge/spo2 — как в ble_bracelet_t) */
 } lora_input_t;
 
@@ -423,17 +425,20 @@ void Lora_UpdateInputData(void)
     /* --- СИЗ (PPE): ВСЕ слоты от 0 до tel_snap.ppe_count-1,
         каждый слот — свой бит в PresenceMask (протокол v4 §4.6).
         Пустые слоты (не определён) = Present=0, Charge=0xFF.       */
-    lora_in.ppe_count = tel_snap.ppe_count;
+    /* СИЗ позиционно: ВСЕ 8 слотов, индекс = ordinal = бит PresenceMask (v4 §4.6).
+       Present/данные уже посчитаны в BLE (ble_publish_presence);
+       незарегистрированный слот = PpeType 0 / Present 0 / Charge 0xFF. */
+    lora_in.ppe_count = BLE_PPE_MAX;
     for (i = 0; i < BLE_PPE_MAX; i++) {
-        if (i < lora_in.ppe_count) {
-            lora_in.ppe[i] = tel_snap.ppe[i];
-        }
-        else {
-            /* пустой слот: не определён */
-            lora_in.ppe[i].PpeType   = 0;
-            lora_in.ppe[i].Serial    = 0;
-            lora_in.ppe[i].Present   = 0;
-            lora_in.ppe[i].Charge    = 0xFFu;
+        lora_in.ppe[i] = tel_snap.ppe[i];
+    }
+    /* PresenceMask и charge_count — один раз в мосту (снимок уже под TX_DISABLE). */
+    lora_in.ppe_presence = 0u;
+    lora_in.ppe_charge_count = 0u;
+    for (i = 0; i < BLE_PPE_MAX; i++) {
+        if (lora_in.ppe[i].Present != 0u) {
+            lora_in.ppe_presence |= (uint8_t)(1u << i);
+            lora_in.ppe_charge_count++;
         }
     }
 
@@ -1762,12 +1767,8 @@ static void Lora_CompleteDataSet(str_lora_data_set_t *data_set)
         uint8_t presence = 0;
         uint8_t charge_count = 0;
 
-        for (uint8_t i = 0; i < lora_in.ppe_count; i++) {
-            if (lora_in.ppe[i].Present != 0u) {
-                presence |= (uint8_t)(1u << i);
-                charge_count++;
-            }
-        }
+        presence = lora_in.ppe_presence;
+        charge_count = lora_in.ppe_charge_count;
 
         if (presence != 0u) {
             uint16_t ppe_size = 1 + charge_count;
