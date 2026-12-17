@@ -1258,7 +1258,7 @@ static void gas_local_tick(void)
     uint8_t i;
     for (i = 0u; i < (uint8_t)COUNT_CHAN; i++)
     {
-      const SNS_DevChan_Type *ch = &Ble_telemetry.Connected_device.Sensor[i];
+      const ble_sensor_data_t *ch = &Ble_telemetry.Connected_device.Sensor[i];
       if (ch->channel == 0xFFu) { continue; }   /* канал отсутствует */
       if ((ch->StateErr & (uint32_t)ALERT_GAS_THR_MASK) != 0u) { thr = 1u; }
       if ((ch->StateErr & ((uint32_t)1u << ST_BIT_SENSOR_FAILED)) != 0u) { fail = 1u; }

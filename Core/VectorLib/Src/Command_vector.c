@@ -45,7 +45,7 @@ cmd_state_t cmd_state;
 #define CS(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(cmd_state_t,f),         (t), 0u, OBJ_CMD }
 #define SS(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(sys_state_t,f),         (t), 0u, OBJ_SYS }
 #define ST(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(sensors_status_t,f),    (t), 0u, OBJ_SENSORS }
-#define DV(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(SNS_Dev_Type,f),        (t), 0u, OBJ_DEVICE }
+#define DV(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(str_ble_data_set_t,f),  (t), 0u, OBJ_DEVICE }
 #define SN(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(sound_test_t,f),        (t), 0u, OBJ_SNDTEST }
 #define BT(f,a,t)  { (uint16_t)(a), (uint16_t)offsetof(ble_stage_t,f),       (t), 0u, OBJ_TELEMETRY }
 #define BT_N(f,a,t,n) { (uint16_t)(a), (uint16_t)offsetof(ble_stage_t,f),    (t), (n), OBJ_TELEMETRY }
@@ -189,7 +189,7 @@ static const reg_map_t in_map[] =
   BT_N(own_mac,                 0x0108, T_STR, 6u),   /* 0x0108-0x010A */
   BT(own_mac_valid,             0x010B, T_U8),
   BT(beacon_count,              0x010C, T_U8),
-  BT(beacons_ms,                 0x010D, T_U32),       /* 0x010D-0x010E */
+  BT(beacons_ms,                0x010D, T_U32),       /* 0x010D-0x010E */
   BT(ppe_count,                 0x010F, T_U8),
   BT(ppe_ms,                    0x0110, T_U32),       /* 0x0110-0x0111 */
   BT(gas_online,                0x0112, T_U8),

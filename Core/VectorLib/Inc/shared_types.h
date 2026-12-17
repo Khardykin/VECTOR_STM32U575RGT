@@ -2,18 +2,6 @@
   ******************************************************************************
   * @file    shared_types.h
   * @brief   Общие типы автора: таймеры, статусы, конфиг прибора и каналы
-  *
-  *          Блоки: ID миллисекундных таймеров (TIMER_*) и секундных
-  *          (TIMER_RTC_*) с длительностями (TIME_RTC_*); типы обратного отсчёта
-  *          DOWN_TIMER/DOWN_TIMER_RTC и volatile-экземпляры countdown_time/
-  *          countdown_time_rtc (пишут Timer_Tick_1ms/1s из TIM3 1 кГц и RTC
-  *          wakeup 1 Гц - main_vector.c, читают потоки); DEVICE_TURNED
-  *          (включён/выключен); COUNT_CHAN (10, решение автора); пороги
-  *          батареи/LED по умолчанию (BAT_*_DEF, TIME_RTC_LED_STATE_*);
-  *          SNS_CFG_Type_common/SNS_CFG - конфигурация прибора (хранится во
-  *          внешней flash, extstore cfg_save/cfg_load, области
-  *          SF_CONFIG_BASE/SF_CONFIG_DEFAULT); SNS_DevChan_Type/SNS_Dev_Type -
-  *          данные измерительных каналов (резерв под перенос модулей).
   ******************************************************************************
   */
 #ifndef __SHARED_TYPES_H
@@ -219,26 +207,6 @@ enum {
 	MEASURE_SEL_DISP  = 1,
 };
 
-typedef struct
-{
-	uint8_t           	channel;
-	uint16_t	        Setting;
-	uint16_t			num_formula_gas;
-	uint32_t            StateErr;
-	float               ConcentrationVal;
-}SNS_DevChan_Type;
-
-typedef struct
-{
-	SNS_DevChan_Type	Sensor[COUNT_CHAN];
-	uint16_t 			dev_id;
-	uint32_t            State;
-	uint32_t            StateErr;
-	uint16_t            battery_charge_percent;
-	uint16_t            HardwareVersion;
-	uint16_t            FirmwareVersion;
-}SNS_Dev_Type;
-
 //--------------------------------------------------------------------------------------------------------------
 typedef enum
 {
@@ -260,37 +228,9 @@ extern uint16_t calculating_the_discreteness(uint16_t device_setting, uint16_t s
 #define BLE_BEACONS_MAX		(16u)
 #define BLE_PPE_MAX			(8u)
 #define SNS_BLE_NID_MAX		(2u)
-#define BLE_TELEMETRY_TTL_MS	(300000u)
+#define BLE_TELEMETRY_TTL_MS	(120000u)
 
-#if !CONFIG_BLE
-// При выключении конфигурации с CONFIG_BLE, что бы не вылазили ошибки при сборке, продублировали тут при !CONFIG_BLE
-typedef struct
-{
-	ble_beacon_t	beacons[BLE_BEACONS_MAX];
-	uint8_t		beacon_count;
-	uint8_t		beacons_dirty;
-	uint32_t	beacons_ms;
-	uint32_t	beacon_seen_ms[BLE_BEACONS_MAX];
-	ble_ppe_item_t	ppe[BLE_PPE_MAX];
-	uint8_t		ppe_count;
-	uint8_t		ppe_dirty;
-	uint32_t	ppe_ms;
-	uint32_t	ppe_seen_ms[BLE_PPE_MAX];
-	uint8_t		gas_online;
-	uint8_t		gas_dirty;
-	uint32_t	gas_ms;
-	uint16_t	gas_serial;
-	ble_bracelet_t	bracelet;
-	uint8_t		bracelet_dirty;
-	uint32_t	bracelet_ms;
-	uint8_t		own_mac[6];
-	uint8_t		own_mac_valid;
-	SNS_Dev_Type	Connected_device;
-} ble_stage_t;
-
-extern ble_stage_t		Ble_telemetry;
-#endif
-
+//--------------------------------------------------------------------------------------------------------------
 typedef struct//
 {
 	/* --- журнал (использует Config_save_read.c) */

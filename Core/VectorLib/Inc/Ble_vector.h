@@ -142,35 +142,37 @@ typedef enum {
 // по-прежнему принимает (Ble_ParsePacket): Setting = младший байт.
 typedef struct
 {
-	uint8_t Type_gas;			// Код типа газа/канала (num_formula_gas отправителя)
-	uint8_t Concentration[2];	// Концентрация LE (единицы отправителя: он уже
-								//  применил Discreteness*conversion_factor_rf)
-	uint8_t State_channel;		// Статус канала отправителя (StateErr & 0x7F)
-	uint16_t Setting_channel;	// Установки канала LE: DEVICE_SETTING_CHAN + MEASURE_* (shared_types.h)
+	uint8_t           	channel;
+	uint32_t	        Setting;
+	uint16_t			num_formula_gas;
+	uint32_t            StateErr;
+	float               ConcentrationVal;
 } ble_sensor_data_t;			// 6 байт
 
 // Пакет под-устройства AVIS (наследник str_ble_data_set_t Avis): шапка 6 байт
-// (версия, id, версии железа/ПО, заряд, маска каналов) + 6 байт на канал
-// (Setting_channel u16 - п.65). Максимум 6 + 6*7 = 48 байт; отправитель
-// передаёт 6 + 6*popcount(sensors_enabled). Первый байт = Header v1-стиля
+// (версия, id, версии железа/ПО, заряд) + 6 байт на канал.
+// Каждый канал содержит номер канала (байт 0 записи) + данные.
+// Отправитель передаёт только включённые каналы — трекер раскладывает
+// по индексам Sensor[channel_num]. Первый байт = Header v1-стиля
 // (тип 0 GAS_LEGACY): 0x03 = текущий формат; 0x02 = legacy 5 байт/канал
 // (старые приборы AVIS - разбираются отдельной веткой Ble_ParsePacket).
 typedef struct __attribute__((packed)) str_ble_data_set_t
 {
-	uint8_t data_struct_ver;	// = 3 (BLE_DATA_STRUCT_VER); 2 = legacy (5 байт/канал)
-	uint8_t dev_id;				// идентификатор модели отправителя (DIVICE_ID_BLE Avis)
-	uint8_t dev_hw_ver;			// версия железа отправителя
-	uint8_t dev_fw_ver;			// версия ПО отправителя
-	uint8_t charge;				// заряд батареи отправителя, %
-	uint8_t sensors_enabled:5;	// битовая маска включённых каналов (бит0 = канал0)
-	uint8_t rfu:3;				// резерв
-	ble_sensor_data_t sensors[COUNT_CHAN_BLE];
+	uint8_t             data_struct_ver;   // версия формата пакета
+	uint16_t            dev_id;            // номер модели
+	uint16_t            battery_charge_percent; // заряд %
+	uint16_t            HardwareVersion;   // версия железа
+	uint16_t            FirmwareVersion;   // версия прошивки
+	uint32_t            State;             // состояние
+	uint32_t            StateErr;          // ошибки
+	ble_sensor_data_t	Sensor[COUNT_CHAN_BLE];
 } str_ble_data_set_t;
 
 #define BLE_DATA_STRUCT_VER			(3u)	// текущая версия пакета AVIS (Setting u16, п.65)
-#define SIZE_STR_BLE_DATA_SET_HDR	(6u)	// шапка пакета AVIS (без каналов)
+#define SIZE_STR_BLE_DATA_SET_HDR	(9u)	// шапка пакета AVIS (без каналов): ver+dev_id+charge+HW_ver+FW_ver
 #define SIZE_BLE_SENSOR_REC_V3		(6u)	// канал ver 3 (Setting_channel u16)
 #define SIZE_BLE_SENSOR_REC_V2		(5u)	// канал ver 2 legacy (Setting_channel u8)
+#define NOCHAN						(0xAAu)	// канал не присутствует
 
 
 // Пакет PPE (модуль -> MCU): список видимых меток СИЗ. Запись 6 байт.
@@ -214,7 +216,7 @@ typedef struct {
 // --- Служебные структуры модуля (перенесены из Ble_vector.c) ----------------
 // ВАЖНО: объявлены ПОСЛЕ протокольных типов (str_ble_data_set_t,
 // ble_pkt_subdev_t, ble_status_t), на которые они опираются.
-#define BLE_MAX_INFO_LINES  (8u)
+#define BLE_MAX_INFO_LINES  (20u)
 #define BLE_HEX_STR_SIZE    (2048u)
 
 // Буфер одного ответа модуля (4096 = полный AT+MSDGETALL hex-образ).
@@ -226,10 +228,10 @@ typedef struct {
 
 // Результат построчного CRLF-разбора ответа модуля.
 typedef struct {
-	uint8_t  info_lines[BLE_MAX_INFO_LINES][80];
+	uint8_t  info_lines[BLE_MAX_INFO_LINES][200];
 	uint8_t  info_count;
-	uint8_t  hex_str[BLE_HEX_STR_SIZE];
-	uint16_t hex_len;
+	/* uint8_t  hex_str[BLE_HEX_STR_SIZE]; */ /* [B5] удалён */
+	/* uint16_t hex_len; */ /* [B5] удалён */
 	uint8_t  got_ok;
 	uint8_t  got_error;
 	uint8_t  error_code;
@@ -297,7 +299,7 @@ typedef struct
 	uint32_t	bracelet_ms;
 	uint8_t		own_mac[6];
 	uint8_t		own_mac_valid;
-	SNS_Dev_Type	Connected_device;
+	str_ble_data_set_t	Connected_device;
 } ble_stage_t;
 
 extern ble_stage_t		Ble_telemetry;
@@ -306,22 +308,19 @@ extern ble_stage_t		Ble_telemetry;
 typedef struct {
 	uint8_t mac_addr[6];                    // было MACAddrBle
 	uint8_t mod_info[40];                   // было ModInfo
-	str_ble_data_set_t rx_data_set;         // было ble_rx_data_set
 	uint8_t flag_dfu;                       // было BleFlagDFU
 	ble_status_t status;                    // было ble_status
 	uint8_t init_flag;                      // было Ble_init_flag
 	uint8_t flag_err;                       // было Ble_flag_err
 	uint8_t counter_err;                    // было Ble_counter_err
-	char string[512];                        // было Ble_string
+	char string[520];                       /*  было 512: переполнение при ADVMSDDATASET=500hex */
 	uint8_t rx_raw[BLE_DATA_SET_MAX_SIZE];  // было ble_rx_raw
 	buffer_uart_ble_t buffer_uart;          // было buffer_uart_ble
 	ble_input_t input;                      // было ble_in
 	ble_stage_t stg;                        // было ble_stg
 	ble_parse_result_t parse_res;           // было ble_parse_res
 	uint8_t mac_missing;                    // info: биты BLE_DEV_EXPECT_* без MAC
-	uint8_t reg_gas;
-	uint8_t reg_bracelet;
-	uint8_t reg_ppe;
+	uint16_t expected_mask;                 // маска ожидаемых устройств (BLE_DEV_EXPECT_*)
 } ble_state_t;
 
 extern ble_state_t ble_state;
@@ -330,7 +329,6 @@ extern ble_state_t ble_state;
 #define ble_status      (ble_state.status)
 #define MACAddrBle      (ble_state.mac_addr)
 #define ModInfo         (ble_state.mod_info)
-#define ble_rx_data_set (ble_state.rx_data_set)
 #define BleFlagDFU      (ble_state.flag_dfu)
 
 // --- API -------------------------------------------------------------------
@@ -344,6 +342,9 @@ extern void Ble_AdvStop(uint8_t data);
 extern void Ble_AdvPeriodms(uint16_t data);
 extern void Ble_AdvPower(uint8_t data);
 extern void Ble_SystemOff(void);
+extern void BLE_InitName(uint32_t serial);	/*  */
+extern void Ble_SystemDFU(void);			/*  */
+extern void Ble_MsdDataSleep(void);			/*  */
 extern void SetBleFlagDFU(uint8_t data);
 extern uint8_t get_state_err_ble(void);
 extern uint8_t get_state_init_flag_ble(void);
