@@ -48,11 +48,11 @@
  * %04d%04d как у Avis Device2_1). НАБОР МЕТКИ VECTOR - за автором (TODO,
  * временно "VEC").
  *
- * ВНИМАНИЕ: файл реализует ПРЕЖНЮЮ редакцию протокола данных BLE (ответ
- * DATAGET с Header-байтом, пакеты BEACONS/PPE/SUBDEV/AGG + legacy Avis).
- * ДЕЙСТВУЮЩАЯ спецификация - docs/Mirax-Ble-protocol-v1.md (MAC-фильтр по
- * слотам, MSDGETALL/MSDGET, маяки Eddystone, мост конфигуратора Modbus RTU);
- * код будет приведён к ней, комментарии ниже описывают ТЕКУЩЕЕ состояние.
+ * ДЕЙСТВУЮЩАЯ спецификация - docs/BLE_MODUL_UART_PROTOCOL.md и
+ * docs/BLE_MODUL_PROTOCOL.md (модуль 2.42-noname): слотовый канал
+ * MACSET/MSDGETALL снят (2.41-nomsdchannel), списки устройств задаются
+ * AT+GASMAC/AT+PULSEMAC/AT+PPEMAC/AT+NID, данные читаются AT+SCAN?
+ * (маяки+СИЗ) и AT+PULSEDATA/AT+GASDATA (хранилища приборов).
  */
 #ifndef __BLE_VECTOR_H
 #define __BLE_VECTOR_H
@@ -100,15 +100,18 @@ extern "C" {
 #define BLE_DEV_EXPECT_GAS       (0x0002u)
 #define BLE_DEV_EXPECT_BRACELET  (0x0004u)
 
-// Период опроса модема (мс) — тестовое значение
+// Период опроса модема (мс) — значение по умолчанию, если в конфиге 0
 #define BLE_POLL_PERIOD_MS		(2000u)
-// При инициализации брать MAC из ручных массивов внутри Ble_vector.c
-#define BLE_TEST_STATIC_MACS		(1)
+// При инициализации брать MAC из ручных массивов внутри Ble_vector.c.
+// 0 = таблица из конфига (Sns_Cfg_struct.Config_ble.slot) — рабочий режим.
+#define BLE_TEST_STATIC_MACS		(0)
 
-// Команды AT-протокола модуля MK01 (строковый индекс = BLE_CMD_t)
+// Команды AT-протокола модуля MK01 (строковый индекс = BLE_CMD_t).
+// Протокол 2.42-noname: MACSET/MSDGETALL сняты (2.41-nomsdchannel, ERROR,134),
+// BLEADDR?/SYSTEMOFF в текущем наборе нет — списки задаются GASMAC/PULSEMAC/
+// PPEMAC/NID, данные читаются SCAN?/PULSEDATA/GASDATA.
 typedef enum {
 	CMD_AT = 0,
-	CMD_MACSET,
 	CMD_SCAN,
 	CMD_ADVMSDDATASET,
 	CMD_ADVSTART,
@@ -116,9 +119,7 @@ typedef enum {
 	CMD_ADVPERIODMS,
 	CMD_ADVPOWER,
 	CMD_SLEEP,
-	CMD_SYSTEMOFF,
 	CMD_DFU,
-	CMD_BLEADDR,
 	CMD_ADVBLENAMESET,
 	CMD_NID,
 	CMD_PPEMAC,
@@ -219,7 +220,8 @@ typedef struct {
 #define BLE_MAX_INFO_LINES  (20u)
 #define BLE_HEX_STR_SIZE    (2048u)
 
-// Буфер одного ответа модуля (4096 = полный AT+MSDGETALL hex-образ).
+// Буфер одного ответа модуля (4096 байт - с запасом под дамп AT+SCAN?
+// и хранилище приборов AT+GASDATA, протокол 2.42-noname).
 typedef struct {
 	uint8_t receive[4096];
 	uint8_t check;
@@ -319,7 +321,8 @@ typedef struct {
 	ble_input_t input;                      // было ble_in
 	ble_stage_t stg;                        // было ble_stg
 	ble_parse_result_t parse_res;           // было ble_parse_res
-	uint8_t mac_missing;                    // info: биты BLE_DEV_EXPECT_* без MAC
+	uint8_t mac_missing;                    // info: из ВВЕДЁННЫХ MAC кого не видно (TTL)
+	uint8_t mac_not_cfg;                    // info: биты BLE_DEV_EXPECT_* с НЕВВЕДЁННЫМ MAC
 	uint16_t expected_mask;                 // маска ожидаемых устройств (BLE_DEV_EXPECT_*)
 } ble_state_t;
 
@@ -334,8 +337,8 @@ extern ble_state_t ble_state;
 // --- API -------------------------------------------------------------------
 extern uint8_t Ble_Init(uint32_t serial);
 extern void Ble_DeInit(uint8_t init);
-extern void Ble_MsdDataGet(void);		// периодический опрос MSDGETALL+SCAN
-extern void Ble_MsdDataScan(void);		// отдельный опрос SCAN?
+extern void Ble_MsdDataGet(void);		// условный опрос: SCAN?/PULSEDATA/GASDATA
+extern void Ble_MsdDataScan(void);		// отдельный условный опрос SCAN?
 extern void Ble_AdvMsdDataSet(const char *hex_str);	// данные MSD (пусто -> CLEAR)
 extern void Ble_AdvStart(uint8_t data);
 extern void Ble_AdvStop(uint8_t data);
@@ -378,17 +381,20 @@ extern void Ble_UpdateInputData(void);
 extern void Ble_Control_States_Update(void);
 
 // --- Состав комплекта для статусов «Нет СИЗ/ГА/браслета» (Alert_vector) -----
-// Маска битов BLE_DEV_EXPECT_*: какие устройства прибор
-// ДОЛЖЕН видеть. Решение автора - брать состав АВТОМАТИЧЕСКИ из MAC-таблицы
-// BLE-модуля (docs/Mirax-Ble-protocol-v1.md п.5): таблицу задаёт конфигуратор
-// командой MACSET, читается она MSDGETALL, в записи есть DevType (1 маяк,
-// 2 СИЗ, 3 браслет-пульсометр, 4 AVIS-газоанализатор).
-// Разбора MAC-таблицы в модуле пока нет (см. TODO в Ble_ExpectedDevices),
-// поэтому маска пустая и статусы «нет X» не взводятся. Alert_vector.c
-// объединяет её по ИЛИ с Config_common.Devices_Expected (ручная маска).
-// КОНТЕКСТ: любой поток (только чтение/запись одного uint16_t).
+// expected_mask  - какие устройства прибор ДОЛЖЕН видеть (MAC введён в таблицу:
+//                  slot0=ГА, slot1=браслет, slot2..9=СИЗ; состав из конфига
+//                  Sns_Cfg_struct.Config_ble.slot, Ble_Table_LoadFromConfig).
+// mac_missing    - из ВВЕДЁННЫХ MAC кого не обнаружено (TTL BLE_TELEMETRY_TTL_MS,
+//                  считается в ble_publish_presence) -> биты ST_COMMON_BIT_NO_*.
+// mac_not_cfg    - статус «MAC не введён» (НЕ ошибка): ГА/браслет - свой слот
+//                  пуст; СИЗ - введено НЕ все BLE_PPE_MAX (8) MAC (комплект
+//                  строго из 8 меток; неполный ввод - статус для будущих
+//                  алгоритмов, тревогу не поднимает).
+// Alert_vector.c объединяет expected_mask по ИЛИ с Config_common.Devices_Expected.
+// КОНТЕКСТ: любой поток (только чтение/запись одного uint16_t / uint8_t).
 extern uint16_t Ble_ExpectedDevices(void);
 extern uint8_t Ble_GetMacMissingMask(void);
+extern uint8_t Ble_GetMacNotCfgMask(void);
 extern void Ble_SetExpectedDevices(uint16_t mask);
 
 // --- API для локальной таблицы MAC (Modbus/Menu пишут сюда, без UART) ---
@@ -403,7 +409,6 @@ extern void Ble_Table_SetBracelet(const uint8_t mac[6]);
 extern void Ble_Table_SetGA(const uint8_t mac[6]);
 extern void Ble_Table_SetPPE(uint8_t idx, const uint8_t mac[6]);
 extern uint8_t Ble_Table_IsDirty(void);
-extern void Ble_Table_SendMacSet(void);
 
 #endif /* CONFIG_BLE */
 

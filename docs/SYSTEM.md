@@ -82,18 +82,20 @@ Inc/Lora_S7678S.h            ПРОТОКОЛ v4 (docs/Mirax-Lora-protocol-v4.md
                            (CONFIG_LORA = 0 - порт не подключён: PLAN.md п.25/27)
 Src/buffer.c               кольца приёма InputBuffer[TYPE_*]: строгий SPSC (ISR пишет end,
 Inc/buffer.h                 Receiver Task пишет begin), transmit_buffer по типу порта
-Src/Ble_vector.c           BLE: мастерская сторона модуля MK01 (CONFIG_BLE) - порт
-Inc/Ble_vector.h             Ble_mk01.c из Avis: Ble_Init (AT/имя ADVBLENAMESET/BLEADDR?/
-                           период/мощность/старт), Ble_TransmitReceive (4 попытки, OK/ERROR,
-                           3 серии -> flag_err), вместо DATASET - периодический запрос
-                           ADVMSDDATAGET (ответ hex -> пакет; код реализован по
-                           ПРЕЖНЕЙ редакции протокола; действующая спецификация -
-                           docs/Mirax-Ble-protocol-v1.md: MAC-фильтр по слотам,
-                           MSDGETALL/MSDGET, мост конфигуратора Modbus RTU - код будет
-                           приведён к ней) -> Connected_device + Ble_telemetry
-                           (shared_types.h, вне CONFIG_* - читает LoRa v4; TTL 5 мин);
-                           кольцо TYPE_BLE читает только Ble_TransmitReceive (публичный
-                           Ble_Receive пустой); состояние - ble_status
+Src/Ble_vector.c           BLE: мастерская сторона модуля MK01 (CONFIG_BLE) - протокол
+Inc/Ble_vector.h             модуля 2.42-noname (docs/BLE_MODUL_UART_PROTOCOL.md,
+                            docs/BLE_MODUL_PROTOCOL.md; логика библиотеки -
+                            docs/BLE_MODULE_LOGIC.md): Ble_Init (WAKE->AT->списки
+                            GASMAC/PULSEMAC/PPEMAC/NID CLEAR+ADD->условный опрос),
+                            Ble_TransmitReceive (4 попытки, OK/ERROR, 3 серии ->
+                            flag_err), Ble_MsdDataGet - условный опрос: SCAN?
+                            (маяки+СИЗ, если введён NID или MAC СИЗ), PULSEDATA
+                            (браслет), GASDATA (ГА) -> Connected_device +
+                            Ble_telemetry (shared_types.h, вне CONFIG_* - читает
+                            LoRa v4; TTL); статусы комплекта: expected_mask /
+                            mac_missing / mac_not_cfg (Ble_GetMacNotCfgMask);
+                            кольцо TYPE_BLE читает только Ble_TransmitReceive
+                            (публичный Ble_Receive пустой); состояние - ble_status
 Src/Menu_vector.c          ОСНОВА меню (CONFIG_DISPLAY): машина экранов screen_t +
 Inc/Menu_vector.h            декодер жестов кнопок (SHORT/LONG/DOUBLE/SHORT_LONG/FAKE - логика
                            Menu_vector_2), ПОСТОЯННЫЙ приоритет B1>B2>B3, авто-возврат
@@ -195,7 +197,7 @@ main()
 |---|---|---|---|
 | `Audio Player` (`ap_thread_entry`) | 10 | 4096 | **единственный владелец** SAI/DMA и `ap_buf[]`: ждёт `ap_wake` (heartbeat или будильник паузы повтора), разбирает команды, дозагружает половины стрим-буфера, запускает DMA, повторяет последний звук по кругу |
 | `Receiver Task` (`receiver_task_function`) | 12 | 2048 | приём/парсинг колец `InputBuffer[TYPE_USART/TYPE_LORA/TYPE_LTE/TYPE_SENSOR]` (GPS — исключение: байты из ISR идут прямо в `Gps_Data_Verification()`, а `Gps_Receive()` разбирает внутренний буфер `Gps.c`): `command_message()`, `Lora_Receive()` (CONFIG_LORA; AT-обмену `Lora_TransmitReceive` не мешает — до инициализации модуля гейт `get_state_init_flag_lora()`, в работе — `TimeFlagRX` 50 мс тишины), `Lte_Receive()` (CONFIG_G4), `Gps_Receive()`, `Uart_Channel_Receive()`; кольцо `TYPE_BLE` читает только `Ble_TransmitReceive` (BLE Task); пауза `VECTOR_TASKS_RECEIVER_DELAY_MS` |
-| `BLE Task` (`ble_task_function`, только CONFIG_BLE) | 11 | 2048 | цикл AT «запрос-ответ» с модулем MK01: `Ble_Run()` (ритм 5 мс: INIT/SET/SLEEP-таймеры, `ADVMSDDATAGET`, мосты входа/выхода) + `Ble_Receive()` (заглушка — кольцо `TYPE_BLE` читает `Ble_TransmitReceive`); пауза `VECTOR_TASKS_BLE_DELAY_MS` |
+| `BLE Task` (`ble_task_function`, только CONFIG_BLE) | 11 | 2048 | цикл AT «запрос-ответ» с модулем MK01: `Ble_Run()` (ритм 5 мс: INIT-таймер, условный опрос `SCAN?`/`PULSEDATA`/`GASDATA` по периоду `Config_ble.poll_period_s`, мосты входа/выхода) + `Ble_Receive()` (заглушка — кольцо `TYPE_BLE` читает `Ble_TransmitReceive`); пауза `VECTOR_TASKS_BLE_DELAY_MS` |
 | `LoRa Task` (`lora_task_function`, только CONFIG_LORA) | 12 | 2048 | `Lora_Run()`: мост `Lora_UpdateInputData()`, ритм `TIMER_RTC_LORA_DATA_*`, сборка/передача пакетов; приём `Lora_Receive()` — в Receiver Task; пауза `VECTOR_TASKS_LORA_DELAY_MS` |
 | `LTE Task` (`lte_task_function`, только CONFIG_G4) | 12 | 2048 | `Lte_Run()`: AT-диалог модема (регистрация, передача; пока weak-заглушка TODO); приём `Lte_Receive()` — в Receiver Task; NB-IoT получит такой же слот; пауза `VECTOR_TASKS_LTE_DELAY_MS` |
 | `Measure Task` (`measure_task_function`) | 13 | 4096 | `Vector_Run_Pre_Init()` один раз (`sensors_init()`, биты включения модулей), затем по флагу `timer.flag_1s` (такт 1 с от TIM3): `Vector_Run_Measure()` → `sensors_read()` (BME280/LIS3DH/MAX17048), поворот экрана по 6D-ориентации, `Gps_Run()` (BLE/LoRa/LTE Run — в своих потоках); `Vector_RunFlashMemory()` каждый проход — журнал/конфиг во внешнюю flash только в «окно тишины» (пока звучит звук, флаги живут до следующего прохода); `Vector_Options_System()` каждый проход — сервис (soft reset, батарея/сверка часов раз в секунду; перенесено из Receiver Task); меню здесь БОЛЬШЕ НЕ живёт (переехало в LVGL Task) |

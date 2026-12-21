@@ -230,8 +230,8 @@ extern "C" {
 
 /* Маска ожидаемых устройств комплекта по умолчанию (DefaultConfig).
    Решение автора: состав комплекта берётся АВТОМАТИЧЕСКИ из MAC-таблицы
-   BLE-модуля (MACSET/MSDGETALL, DevType: 2 = СИЗ, 3 = браслет, 4 = AVIS) -
-   её возвращает Ble_ExpectedDevices() (Ble_vector.c) и Alert_vector.c
+   BLE-модуля (списки GASMAC/PULSEMAC/PPEMAC, DevType: 2 = СИЗ, 3 = браслет,
+   4 = AVIS) - её возвращает Ble_ExpectedDevices() (Ble_vector.c) и Alert_vector.c
    объединяет с этим полем по ИЛИ. Поле - РУЧНОЕ дополнение/переопределение
    (конфигуратор), дефолт 0 = ничего не ждём, пока таблица не прочитана:
     ложных «нет СИЗ/ГА/браслета» не будет. Биты - BLE_DEV_EXPECT_*.       */

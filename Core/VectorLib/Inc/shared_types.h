@@ -305,7 +305,7 @@ typedef struct
    Сохраняется в SNS_CFG (внешняя flash, область CONFIG). */
 typedef struct
 {
-	uint16_t			poll_period_s;	// период опроса кэша MSDGETALL, с
+	uint16_t			poll_period_s;	// период условного опроса (SCAN?/PULSEDATA/GASDATA), с
 	uint8_t				adv_power;		// мощность рекламы своего модуля (ADVPOWER)
 	SNS_Ble_Slot_Type	slot[SNS_BLE_COUNT];
 	uint8_t				beacon_count;

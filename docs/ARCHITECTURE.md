@@ -16,7 +16,7 @@ git лежит рядом). Этот файл — табличная верси�
 | `CONFIG_BME` / `CONFIG_MAX17048` | **1** | BME280 (0x76) и MAX17048 (0x36) на I2C1 |
 | `CONFIG_LIS3DH` | **0** | LIS3DH (0x19) выключен: EXTI11, 6D-ориентация и детектор движения в сборку не входят |
 | `CONFIG_UART` | **1** | COM/Modbus RTU на **UART5** (`USART_COM`), кольцо `TYPE_USART` |
-| `CONFIG_BLE` | **0** | BLE Task не создаётся; код [`Ble_vector.c`](../Core/VectorLib/Src/Ble_vector.c) есть, но реализует прежнюю редакцию протокола |
+| `CONFIG_BLE` | **0** | BLE Task не создаётся; код [`Ble_vector.c`](../Core/VectorLib/Src/Ble_vector.c) приведён к действующему протоколу модуля 2.42-noname (списки `GASMAC`/`PULSEMAC`/`PPEMAC`/`NID`, опрос `SCAN?`/`PULSEDATA`/`GASDATA`; логика — `docs/BLE_MODULE_LOGIC.md`) |
 | `CONFIG_LORA` | **0** | LoRa Task не создаётся; `USART_RF` = UART4 |
 | `CONFIG_G4` | **0** | LTE Task не создаётся |
 | `CONFIG_DISPLAY` / `CONFIG_TYPE_LCD_TFT` | **1 / 1** | Меню и индикация включены. При `1` компилируются И драйвер панели (`TFT.c`, `LCD_platform.c`), И слой индикации Avis (`TFT_indicator.c` — guard `== 1`) |
@@ -39,7 +39,7 @@ git лежит рядом). Этот файл — табличная верси�
 | Поток | Прио/стек | Ритм | Управляет | Читает | Пишет |
 |---|---|---|---|---|---|
 | **Audio Player** (`ap_thread_entry`) | 10 / 4096 | событие `ap_wake` (половина DMA, команда, heartbeat 1000 мс) | SAI1_A + GPDMA1 Ch11 + `ap_buf[2×4096]`, громкость, повтор (пауза 500 мс = «окно тишины») | внешняя flash SOUNDS через `ext_read` (DMA-куски) | `audio_status` |
-| **BLE Task** (`ble_task_function`) — только `CONFIG_BLE` | 11 / 2048 | 5 мс | `Ble_Run()`: INIT/SET/SLEEP-таймеры, `ADVMSDDATAGET`, мосты `Ble_UpdateInputData()` / `Ble_Control_States_Update()` | кольцо `TYPE_BLE` читает `Ble_TransmitReceive`; USART3 | `Connected_device`, `Ble_telemetry`, `ble_status`, `ST_COMMON_BIT_ERR_BLE` |
+| **BLE Task** (`ble_task_function`) — только `CONFIG_BLE` | 11 / 2048 | 5 мс | `Ble_Run()`: INIT-таймер, условный опрос `SCAN?`/`PULSEDATA`/`GASDATA` по периоду `Config_ble.poll_period_s`, мосты `Ble_UpdateInputData()` / `Ble_Control_States_Update()` | кольцо `TYPE_BLE` читает `Ble_TransmitReceive`; USART3 | `Connected_device`, `Ble_telemetry`, `ble_status`, `ST_COMMON_BIT_ERR_BLE` |
 | **Receiver Task** (`receiver_task_function`) | 12 / 2048 | 10 мс | `command_message()` (UART5/Modbus RTU), `Lora_Receive()` (`CONFIG_LORA`), `Ble_Receive()` (пустая заглушка), `Lte_Receive()` (`CONFIG_G4`), `Gps_Receive()` (`CONFIG_GPS`) | кольца `InputBuffer[TYPE_*]` (SPSC); GPS — байты из ISR напрямую в `Gps.c` | `tasks_status.mod[]`, флаги/ответы COM |
 | **LoRa Task** (`lora_task_function`) — только `CONFIG_LORA` | 12 / 2048 | 10 мс | `Lora_Run()`: `Lora_UpdateInputData()`, ритм `TIMER_RTC_LORA_DATA_*`, сборка/передача | — (приём — Receiver Task) | `StateErr` (под `Sys_Cfg_Lock`), `tasks_status.mod[TASK_MOD_LORA]` |
 | **LTE Task** (`lte_task_function`) — только `CONFIG_G4` | 12 / 2048 | 50 мс | `Lte_Run()` (weak-заглушка, AT-машина не написана) | — (приём — Receiver Task) | `tasks_status.mod[TASK_MOD_LTE]` |
@@ -147,7 +147,7 @@ git лежит рядом). Этот файл — табличная верси�
 | **COM/Modbus RTU** | Работает: `Command_vector.c` — slave-адрес = серийник % 100, регистры 0x03/0x04/0x06/0x10, журнал 0x0C/0x14, запись 0x0E/0x0F; потребитель — Receiver Task |
 | **Меню и индикация** | Основа и отрисовка готовы: `Menu_vector.c` — экраны `screen_t`, жесты B1>B2>B3, авто-возврат, `Menu_Draw()` **не weak** (рисует через `LCD_*` из `TFT_indicator.c`); состав экранов/пунктов уточняет автор |
 | **LVGL/UI** | `ui_lv_init()` (lv_init, дисплей 172×320, flush → `TFT_FlushBuffer`, `lv_tick_set_cb(VTICK_MS)`, `ui_init()`, `lv_i18n`) вызывается в конце `Vector_Run_Pre_Init()` до потоков; `lv_timer_handler()` — в LVGL Task |
-| **BLE** | Код `Ble_vector.c/h` есть (порт `Ble_mk01.c`, опрос `ADVMSDDATAGET`, `Connected_device`/`Ble_telemetry`), но по **прежней** редакции протокола; действующая спека — `Mirax-Ble-protocol-v1.md`; `CONFIG_BLE=0` |
+| **BLE** | Код `Ble_vector.c/h` приведён к действующему протоколу модуля 2.42-noname: списки `GASMAC`/`PULSEMAC`/`PPEMAC`/`NID`, условный опрос `SCAN?`/`PULSEDATA`/`GASDATA`, статусы `expected_mask`/`mac_missing`/`mac_not_cfg`; спека — `Mirax-Ble-protocol-v1.md`, логика библиотеки — `docs/BLE_MODULE_LOGIC.md`; `CONFIG_BLE=0` |
 | **LoRa** | Драйвер и протокол v4 есть, `CONFIG_LORA=0`; `USART_RF` = UART4 |
 | **LTE** | Только каркас потока и weak-заглушки, `CONFIG_G4=0` |
 | **Батарея** | `Battery_System()` — weak-заглушка; EXTI8 (PC8) без логики; пороги и статусы заряда считает `Alert_vector.c` по MAX17048 |
@@ -182,8 +182,9 @@ git лежит рядом). Этот файл — табличная верси�
        → OFF: Button_Run_Start (Button3 LONG: LCD_Init + AlertSeq_PowerOn)
        → Alert_IndicationTick каждые 10 мс (свет/звук/вибро)
 
-BLE (CONFIG_BLE): BLE Task 5 мс → Ble_Run → INIT/SET/SLEEP
-       → Ble_MsdDataGet (ADVMSDDATAGET) → Connected_device/Ble_telemetry
+BLE (CONFIG_BLE): BLE Task 5 мс → Ble_Run → INIT (WAKE→AT→списки CLEAR+ADD)
+       → Ble_MsdDataGet (SCAN?/PULSEDATA/GASDATA, условно)
+       → Connected_device/Ble_telemetry
 
 Звук: EXTI/команда → audio_play[_now] → ap_queue + ap_wake
        → Audio Player: ext_read 8 КБ (ретраи 3) → громкость

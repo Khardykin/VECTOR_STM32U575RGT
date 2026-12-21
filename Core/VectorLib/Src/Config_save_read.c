@@ -843,8 +843,8 @@ void DefaultConfig(SNS_CFG *pSnsCfg)
 	//----------------------------------------------------------------------------
 	// BLE-модуль (SNS_Ble_Type, вариант C): глобальные параметры + таблица
 	// слотов. Таблица по умолчанию пустая - заполняется конфигуратором
-	// (MACSET), поэтому все записи нулевые, slot_count = 0.
-	pSnsCfg->Config_ble.poll_period_s = 5u;		// MSDGETALL каждые 5 с (спека v1)
+	// (GASMAC/PULSEMAC/PPEMAC/NID), поэтому все записи нулевые, slot_count = 0.
+	pSnsCfg->Config_ble.poll_period_s = 5u;		// условный опрос каждые 5 с
 	pSnsCfg->Config_ble.adv_power     = 8u;		// ADVPOWER по умолчанию (Ble_Init)
 	memset(pSnsCfg->Config_ble.slot, 0, sizeof(pSnsCfg->Config_ble.slot));
 	//----------------------------------------------------------------------------
