@@ -239,12 +239,6 @@ extern "C" {
 #define ALERT_DEVICES_EXPECTED_DEF       0x0000u
 #endif
 
-/* Свежесть данных BLE-телеметрии для статуса «нет X»: берём TTL протокола
-   (Ble_telemetry считается свежей BLE_TELEMETRY_TTL_MS = 5 мин).           */
-#ifndef ALERT_DEV_STALE_MS
-#define ALERT_DEV_STALE_MS               300000u
-#endif
-
 /* «Зелёная кнопка» квитирования: номер кнопки прибора (1..3). Автор:
    «Индикация может быть снята вручную нажатием на зеленую кнопку на
    трекере» - какая из трёх кнопок зелёная, УТОЧНИТЬ (пока Button1: она же

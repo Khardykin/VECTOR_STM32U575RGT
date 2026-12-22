@@ -1242,8 +1242,10 @@ static uint16_t alert_own_id(void)
    ошибок/порогов каналов Ble_telemetry.Connected_device.StateErr, который ведёт Ble_vector.c
    из SUBDEV-пакета AVIS; тревожные биты - ALERT_GAS_THR_MASK (Порог 1/2/3,
    STEL, TWA; «превышение диапазона» намеренно не входит).
-   Показания учитываются, только пока AVIS на связи (gas_online + свежесть
-   gas_ms) - иначе «нет данных» выглядело бы как тревога.
+   Показания учитываются, только пока AVIS на связи (gas_online - уже
+   включает TTL BLE_TELEMETRY_TTL_MS по gas_ms, считается в
+   ble_publish_presence/Ble_vector.c) - иначе «нет данных» выглядело бы
+   как тревога.
    Переход «пороги превышены» взводит статус и индикацию, подтверждение каждую
    секунду обновляет лишь метку времени (иначе квитирование отменялось бы),
    возврат в норму - снимает статус, ЕСЛИ серверный источник не активен.     */
@@ -1252,8 +1254,7 @@ static void gas_local_tick(void)
   uint8_t thr  = 0u;
   uint8_t fail = 0u;
 
-  if ((Ble_telemetry.gas_online != 0u) &&
-      ((uint32_t)(GetTick() - Ble_telemetry.gas_ms) <= ALERT_DEV_STALE_MS))
+  if (Ble_telemetry.gas_online != 0u)
   {
     uint8_t i;
     for (i = 0u; i < (uint8_t)COUNT_CHAN; i++)

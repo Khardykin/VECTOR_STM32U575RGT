@@ -107,9 +107,9 @@ extern "C" {
 #define BLE_TEST_STATIC_MACS		(0)
 
 // Команды AT-протокола модуля MK01 (строковый индекс = BLE_CMD_t).
-// Протокол 2.42-noname: MACSET/MSDGETALL сняты (2.41-nomsdchannel, ERROR,134),
-// BLEADDR?/SYSTEMOFF в текущем наборе нет — списки задаются GASMAC/PULSEMAC/
-// PPEMAC/NID, данные читаются SCAN?/PULSEDATA/GASDATA.
+// Протокол 2.42-noname: MACSET/MSDGETALL сняты (2.41-nomsdchannel, ERROR,134) —
+// списки задаются GASMAC/PULSEMAC/PPEMAC/NID, данные читаются SCAN?/PULSEDATA/
+// GASDATA. BLEADDR? — чтение MAC своего модуля при инициализации (п.4.5).
 typedef enum {
 	CMD_AT = 0,
 	CMD_SCAN,
@@ -127,6 +127,7 @@ typedef enum {
 	CMD_GASMAC,
 	CMD_PULSEDATA,
 	CMD_GASDATA,
+	CMD_BLEADDR,
 	CMD_COUNT,
 	CMD_UNKNOWN
 } BLE_CMD_t;
@@ -135,28 +136,25 @@ typedef enum {
 #define BLE_PROTO_VER			(1u)	// версия протокола v1 (нижний nibble Header)
 #define COUNT_CHAN_BLE			(COUNT_CHAN)	// каналов в газовом пакете (как COUNT_CHAN_BLE в Avis)
 
-// Один канал газового пакета - 6 БАЙТ (решение автора, PLAN п.65): как
-// sensor_data_t Avis (код газа + концентрация LE + состояние), НО установки
-// канала - 2 байта LE: в них живут биты DEVICE_SETTING_CHAN (8..12: EC/
-// OXYGEN/FID/UART/TK) и маски MEASURE_*/дискретность - в u8 биты 8..12 не
-// помещались. Legacy-пакеты ver 2 (5 байт/канал, Setting u8) трекер
-// по-прежнему принимает (Ble_ParsePacket): Setting = младший байт.
-typedef struct
+// Один канал газового пакета - 15 БАЙТ (packed): channel(1) + Setting(4) +
+// num_formula_gas(2) + StateErr(4) + ConcentrationVal(4). В Setting живут
+// биты DEVICE_SETTING_CHAN (8..12: EC/OXYGEN/FID/UART/TK) и маски
+// MEASURE_*/дискретность. Эфирный формат = формат RAM (packed, LE):
+// запись канала копируется в пакет через memcpy (ble_apply_gas_payload).
+typedef struct __attribute__((packed))
 {
 	uint8_t           	channel;
 	uint32_t	        Setting;
 	uint16_t			num_formula_gas;
 	uint32_t            StateErr;
 	float               ConcentrationVal;
-} ble_sensor_data_t;			// 6 байт
+} ble_sensor_data_t;			// 15 байт (packed)
 
-// Пакет под-устройства AVIS (наследник str_ble_data_set_t Avis): шапка 6 байт
-// (версия, id, версии железа/ПО, заряд) + 6 байт на канал.
-// Каждый канал содержит номер канала (байт 0 записи) + данные.
+// Пакет под-устройства AVIS: шапка SIZE_STR_BLE_DATA_SET_HDR байт (версия, dev_id, заряд, версии
+// железа/ПО, SerialNum) + 15 байт на канал.
+// Каждый канал содержит номер канала (поле channel) + данные.
 // Отправитель передаёт только включённые каналы — трекер раскладывает
-// по индексам Sensor[channel_num]. Первый байт = Header v1-стиля
-// (тип 0 GAS_LEGACY): 0x03 = текущий формат; 0x02 = legacy 5 байт/канал
-// (старые приборы AVIS - разбираются отдельной веткой Ble_ParsePacket).
+// по индексам Sensor[channel_num]. data_struct_ver = 1 (текущий формат).
 typedef struct __attribute__((packed)) str_ble_data_set_t
 {
 	uint8_t             data_struct_ver;   // версия формата пакета
@@ -164,30 +162,15 @@ typedef struct __attribute__((packed)) str_ble_data_set_t
 	uint16_t            battery_charge_percent; // заряд %
 	uint16_t            HardwareVersion;   // версия железа
 	uint16_t            FirmwareVersion;   // версия прошивки
-	uint32_t            State;             // состояние
-	uint32_t            StateErr;          // ошибки
+	uint32_t			SerialNum;		   // Серийный номер
 	ble_sensor_data_t	Sensor[COUNT_CHAN_BLE];
 } str_ble_data_set_t;
 
-#define BLE_DATA_STRUCT_VER			(3u)	// текущая версия пакета AVIS (Setting u16, п.65)
-#define SIZE_STR_BLE_DATA_SET_HDR	(9u)	// шапка пакета AVIS (без каналов): ver+dev_id+charge+HW_ver+FW_ver
-#define SIZE_BLE_SENSOR_REC_V3		(6u)	// канал ver 3 (Setting_channel u16)
-#define SIZE_BLE_SENSOR_REC_V2		(5u)	// канал ver 2 legacy (Setting_channel u8)
+#define BLE_DATA_STRUCT_VER			(1u)	// текущая версия пакета AVIS
+#define SIZE_STR_BLE_DATA_SET_HDR	(13u)	// шапка пакета AVIS (без каналов): ver+dev_id+charge+HW_ver+FW_ver+SerialNum
+#define SIZE_BLE_SENSOR_REC			(15u)	// запись канала (packed): channel(1) + Setting(4) + num_formula_gas(2) + StateErr(4) + ConcentrationVal(4)
 #define NOCHAN						(0xAAu)	// канал не присутствует
 
-
-// Пакет PPE (модуль -> MCU): список видимых меток СИЗ. Запись 6 байт.
-
-// Реклама ОДНОЙ метки СИЗ (метка -> модуль, в manufacturer data).
-
-// Пакет SUBDEV (расширенный, под-устройство -> MCU): то же, что пакет Avis,
-// ПЛЮС заводской серийник (legacy его не несёт). Каналы - 6 байт (Setting
-// u16, п.65); трекер принимает и legacy Avis ver 2/3, и SUBDEV.
-
-// Пакет AGG (модуль -> MCU): всё одним пакетом (предпочтительный вариант
-// автора). BlockMask: бит0 = GAS (str_ble_data_set_t ЦЕЛИКОМ, до 48 байт),
-// бит1 = BEACONS (Count + 4×Count, БЕЗ байта Header), бит2 = PPE
-// (Count + 6×Count, БЕЗ байта Header). Блоки по возрастанию битов.
 
 // Строки команд модуля MK01
 extern const char *str_BLE_CMD[];
@@ -202,9 +185,9 @@ typedef struct {
 	uint32_t cnt_error;			// получено ERROR от модуля
 	uint32_t cnt_noanswer;		// нет ответа за BLE_WAIT_UART_TIMEOUT
 	uint32_t cnt_unknown;		// прочий мусор вместо OK/ERROR
-	uint32_t cnt_datasets;		// успешно принятых пакетов AVIS (legacy/SUBDEV)
-	uint32_t cnt_beacons;		// принятых пакетов BEACONS/AGG с маяками
-	uint32_t cnt_ppe;			// принятых пакетов PPE/AGG с СИЗ
+	uint32_t cnt_datasets;		// успешно принятых пакетов AVIS/браслета (GASDATA/PULSEDATA)
+	uint32_t cnt_beacons;		// принятых строк +BEACON с маяками
+	uint32_t cnt_ppe;			// принятых строк +PPE с СИЗ
 	uint8_t  init_flag;			// модуль инициализирован (Ble_Init вернул 1)
 	uint8_t  flag_err;			// ошибка обмена (Avis: Ble_flag_err)
 	uint8_t  counter_err;		// серии ошибок подряд (>= BLE_ERROR_DATA_REPEAT -> общая ошибка)
@@ -345,7 +328,7 @@ extern void Ble_AdvStop(uint8_t data);
 extern void Ble_AdvPeriodms(uint16_t data);
 extern void Ble_AdvPower(uint8_t data);
 extern void Ble_SystemOff(void);
-extern void BLE_InitName(uint32_t serial);	/*  */
+extern void BLE_InitName(uint32_t serial);	/* Имя модуля: VEC<Hi><Lo>*/
 extern void Ble_SystemDFU(void);			/*  */
 extern void Ble_MsdDataSleep(void);			/*  */
 extern void SetBleFlagDFU(uint8_t data);
