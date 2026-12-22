@@ -177,32 +177,37 @@ static const reg_map_t in_map[] =
      своим блоком OBJ_DEVICE: это свод AVIS, а не окружение.
      ble_stage_t: own_mac - MAC СВОЕГО модуля (AT+BLEADDR?), остальное
      заполняет Ble_vector.c (Ble_Control_States_Update). beacons[]/ppe[] -
-     байтовые массивы записей (ble_beacon_t 4 Б, ble_ppe_item_t 6 Б), пара
-     байт регистра - big-endian, как у T_STR.                                 */
+     байтовые массивы записей (ble_beacon_t 5 Б packed: ShortID+Rssi+Battery+
+     age; ble_ppe_item_t 6 Б packed), пара байт регистра - big-endian,
+     как у T_STR.                                                             */
   DV(dev_id,                    0x0100, T_U16),
-  DV(State,                     0x0101, T_U32),       /* 0x0101-0x0102 */
-  DV(StateErr,                  0x0103, T_U32),       /* 0x0103-0x0104 */
-  DV(battery_charge_percent,    0x0105, T_U16),
-  DV(HardwareVersion,           0x0106, T_U16),
-  DV(FirmwareVersion,           0x0107, T_U16),
+  DV(data_struct_ver,           0x0101, T_U8),
+  DV(battery_charge_percent,    0x0102, T_U16),
+  DV(HardwareVersion,           0x0103, T_U16),
+  DV(FirmwareVersion,           0x0104, T_U16),
+  DV(SerialNum,                 0x0105, T_U32),      /* 0x0105-0x0106 */
 
-  BT_N(own_mac,                 0x0108, T_STR, 6u),   /* 0x0108-0x010A */
-  BT(own_mac_valid,             0x010B, T_U8),
-  BT(beacon_count,              0x010C, T_U8),
-  BT(beacons_ms,                0x010D, T_U32),       /* 0x010D-0x010E */
-  BT(ppe_count,                 0x010F, T_U8),
-  BT(ppe_ms,                    0x0110, T_U32),       /* 0x0110-0x0111 */
-  BT(gas_online,                0x0112, T_U8),
-  BT(gas_ms,                    0x0113, T_U32),       /* 0x0113-0x0114 */
-  BT(gas_serial,                0x0115, T_U16),
-  BT(bracelet.online,           0x0116, T_U8),
-  BT(bracelet.ms,               0x0117, T_U32),       /* 0x0117-0x0118 */
-  BT(bracelet.serial,           0x0119, T_U16),
-  BT(bracelet.battery,          0x011A, T_U8),
-  BT_N(beacons,                 0x011B, T_STR,
-       (uint8_t)(BLE_BEACONS_MAX * sizeof(ble_beacon_t))), /* 0x011B-0x013A */
-  BT_N(ppe,                     0x013B, T_STR,
-       (uint8_t)(BLE_PPE_MAX * sizeof(ble_ppe_item_t))),   /* 0x013B-0x0152 */
+  BT_N(own_mac,                 0x0107, T_STR, 6u),   /* 0x0107-0x0109 */
+  BT(own_mac_valid,             0x010A, T_U8),
+  BT(beacon_count,              0x010B, T_U8),
+  BT(beacons_ms,                0x010C, T_U32),       /* 0x010C-0x010D */
+  BT(ppe_count,                 0x010E, T_U8),
+  BT(ppe_ms,                    0x010F, T_U32),       /* 0x010F-0x0110 */
+  BT(gas_online,                0x0111, T_U8),
+  BT(gas_ms,                    0x0112, T_U32),       /* 0x0112-0x0113 */
+  BT(gas_serial,                0x0114, T_U16),
+  BT(bracelet.online,           0x0115, T_U8),
+  BT(bracelet.ms,               0x0116, T_U32),       /* 0x0116-0x0117 */
+  BT(bracelet.serial,           0x0118, T_U16),
+  BT(bracelet.battery,          0x0119, T_U8),
+  /* Массивы записей идут друг за другом без зазоров:
+     beacons = 16 x 5 Б = 80 Б = 40 регистров (0x011A-0x0141);
+     ppe     =  8 x 6 Б = 48 Б = 24 регистра  (0x0142-0x0159).
+     80/48 помещаются в uint8_t n поля reg_map_t.                          */
+  BT_N(beacons,                 0x011A, T_STR,
+       (uint8_t)(BLE_BEACONS_MAX * sizeof(ble_beacon_t))), /* 0x011A-0x0141 */
+  BT_N(ppe,                     0x0142, T_STR,
+       (uint8_t)(BLE_PPE_MAX * sizeof(ble_ppe_item_t))),   /* 0x0142-0x0159 */
 
   { 0u, 0u, 0u, 0u, 0u }
 };

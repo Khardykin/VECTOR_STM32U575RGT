@@ -136,7 +136,7 @@ typedef enum {
 #define BLE_PROTO_VER			(1u)	// версия протокола v1 (нижний nibble Header)
 #define COUNT_CHAN_BLE			(COUNT_CHAN)	// каналов в газовом пакете (как COUNT_CHAN_BLE в Avis)
 
-// Один канал газового пакета - 15 БАЙТ (packed): channel(1) + Setting(4) +
+// Один канал газового пакета - SIZE_BLE_SENSOR_REC БАЙТ (packed): channel(1) + Setting(4) +
 // num_formula_gas(2) + StateErr(4) + ConcentrationVal(4). В Setting живут
 // биты DEVICE_SETTING_CHAN (8..12: EC/OXYGEN/FID/UART/TK) и маски
 // MEASURE_*/дискретность. Эфирный формат = формат RAM (packed, LE):
@@ -148,10 +148,10 @@ typedef struct __attribute__((packed))
 	uint16_t			num_formula_gas;
 	uint32_t            StateErr;
 	float               ConcentrationVal;
-} ble_sensor_data_t;			// 15 байт (packed)
+} ble_sensor_data_t;			// SIZE_BLE_SENSOR_REC байт (packed)
 
 // Пакет под-устройства AVIS: шапка SIZE_STR_BLE_DATA_SET_HDR байт (версия, dev_id, заряд, версии
-// железа/ПО, SerialNum) + 15 байт на канал.
+// железа/ПО, SerialNum) + SIZE_BLE_SENSOR_REC байт на канал.
 // Каждый канал содержит номер канала (поле channel) + данные.
 // Отправитель передаёт только включённые каналы — трекер раскладывает
 // по индексам Sensor[channel_num]. data_struct_ver = 1 (текущий формат).

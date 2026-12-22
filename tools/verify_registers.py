@@ -50,7 +50,9 @@ OBJ_NAMES = {"OBJ_LORA": "lora", "OBJ_TEMPCAL": "tempcal",
 def expand_struct_sizes(text, shared_path):
     """BT_N(beacons/ppe) в карте использует sizeof(...) - подставляем числа,
     иначе парсер не поймёт вложенные скобки. BLE_BEACONS_MAX/BLE_PPE_MAX берём
-    из shared_types.h, размеры записей - packed-структуры (4 и 6 байт)."""
+    из shared_types.h, размеры записей - packed-структуры (5 и 6 байт):
+    ble_beacon_t = ShortID(2)+Rssi(1)+Battery(1)+age(1) = 5 Б;
+    ble_ppe_item_t = PpeType(1)+Serial(2)+Charge(1)+Rssi(1)+Present(1) = 6 Б."""
     beacons, ppe = 16, 8
     try:
         st = open(shared_path, encoding="utf-8", errors="ignore").read()
@@ -63,7 +65,7 @@ def expand_struct_sizes(text, shared_path):
     except OSError:
         pass
     text = text.replace("(uint8_t)(BLE_BEACONS_MAX * sizeof(ble_beacon_t))",
-                        str(beacons * 4))   # ble_beacon_t packed = 4 B
+                        str(beacons * 5))   # ble_beacon_t packed = 5 B
     text = text.replace("(uint8_t)(BLE_PPE_MAX * sizeof(ble_ppe_item_t))",
                         str(ppe * 6))       # ble_ppe_item_t packed = 6 B
     return text
@@ -196,6 +198,23 @@ def parse_map(text, name):
         rows.append({"addr": a, "span": span, "type": typ,
                      "name": OBJ_NAMES.get(field, field), "n": cnt})
     return rows
+
+
+def check_overlaps(rows, title, rep):
+    """Статическая проверка: два поля карты не должны перекрываться по
+    адресам (map_find вернёт ПЕРВОЕ совпадение - перекрытое поле молча
+    становится недостижимым). Контекст: --list и прогон без устройства."""
+    rs = sorted(rows, key=lambda r: r["addr"])
+    bad = 0
+    prev = None
+    for r in rs:
+        if prev is not None and r["addr"] < prev["addr"] + prev["span"]:
+            rep.line("FAIL", "%s: 0x%04X %s перекрывает 0x%04X %s" % (
+                title, r["addr"], r["name"], prev["addr"], prev["name"]))
+            bad += 1
+        prev = r
+    if bad == 0:
+        rep.line("OK", "%s: перекрытий нет (%d полей)" % (title, len(rows)))
 
 
 def blocks_of(rows):
@@ -485,6 +504,14 @@ def main():
     if not com:
         print("com_map not parsed - check the file format"); return 2
 
+    # Статические проверки карты - до подключения к устройству.
+    rep = Report()
+    check_overlaps(com, "com_map", rep)
+    check_overlaps(ins, "in_map", rep)
+    if rep.fail:
+        print("\nКарта содержит перекрытия - исправь Command_vector.c")
+        return 2
+
     if a.list:
         for title, rows in (("com_map (0x03/0x10)", com), ("in_map (0x04)", ins)):
             print("== %s: %d fields ==" % (title, len(rows)))
@@ -503,7 +530,7 @@ def main():
         return 0 if probe(port, a.slave) else 1
 
     ser = serial.Serial(port, a.baud, timeout=1)
-    mb, rep = Mb(ser, a.slave), Report()
+    mb = Mb(ser, a.slave)
     print("port=%s baud=%d slave=%d" % (port, a.baud, a.slave))
     print("map: com_map=%d fields, in_map=%d fields" % (len(com), len(ins)))
 
