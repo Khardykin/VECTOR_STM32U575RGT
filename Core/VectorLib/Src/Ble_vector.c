@@ -306,7 +306,6 @@ void Ble_UpdateInputData(void)
 
 //===========================================================================================================================
 /* --- Браслет (DevType 3, слотовый канал) -----------------------------------
-/**
  * @brief  Payload хранилища GASDATA (пакет AVIS) -> ble_state.stg.Connected_device.
  * @param  p    payload manufacturer data (AD 0xFF); len - длина payload.
  * @retval Нет. Контекст: BLE-поток (ble_parse_devdata).
@@ -1024,10 +1023,34 @@ static void ble_parse_devdata(BLE_CMD_t cmd)
 static void ble_parse_beacon_line(const char *line)
 {
 	const char *p;
+	uint8_t nid[10];
 	int16_t rssi = -128;
 	uint16_t shortid = 0;
 	uint8_t age = 0;
 	uint8_t i;
+	p = strstr(line, "nid=");
+	if (p) {
+		const char *h = p + 4u;
+		for (uint8_t b = 0; b < 10u; b++) {
+			uint8_t hi = ble_hexval(h[0]);
+			uint8_t lo = ble_hexval(h[1]);
+			if ((hi == 0xFFu) || (lo == 0xFFu)) { break; }
+			nid[b] = (uint8_t)((hi << 4) | lo);
+			h += 2;
+		}
+	}
+	uint8_t ok = 0;
+	for (uint8_t s = 0u; s < SNS_BLE_NID_MAX; s++) {
+		if(ble_beacon_ns_valid[s] == 1){
+			if (memcmp(ble_beacon_ns[s], nid, 10) == 0) {
+				ok = 1;
+			}
+		}
+	}
+	if(ok == 0){
+		return;
+	}
+
 	p = strstr(line, "rssi=");
 	if (p) rssi = (int16_t)atoi(p + 5);
 	p = strstr(line, "shortid=0x");
@@ -1041,6 +1064,7 @@ static void ble_parse_beacon_line(const char *line)
 		if (ble_state.stg.beacon_count >= BLE_BEACONS_MAX) { return; }
 		ble_state.stg.beacon_count++;
 	}
+
 	ble_state.stg.beacons[i].ShortID = shortid;
 	ble_state.stg.beacons[i].Rssi = (int8_t)((rssi < -128) ? -128 : ((rssi > 127) ? 127 : rssi));
 	ble_state.stg.beacons[i].Battery = 2;
