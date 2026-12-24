@@ -1023,17 +1023,21 @@ static void ble_parse_devdata(BLE_CMD_t cmd)
 static void ble_parse_beacon_line(const char *line)
 {
 	const char *p;
+	const char *h;
 	uint8_t nid[10];
+	uint8_t bid[6];
 	int16_t rssi = -128;
 	uint16_t shortid = 0;
 	uint8_t age = 0;
 	uint8_t i;
+	uint8_t hi = 0;
+	uint8_t lo = 0;
 	p = strstr(line, "nid=");
 	if (p) {
-		const char *h = p + 4u;
+		h = p + 4u;
 		for (uint8_t b = 0; b < 10u; b++) {
-			uint8_t hi = ble_hexval(h[0]);
-			uint8_t lo = ble_hexval(h[1]);
+			hi = ble_hexval(h[0]);
+			lo = ble_hexval(h[1]);
 			if ((hi == 0xFFu) || (lo == 0xFFu)) { break; }
 			nid[b] = (uint8_t)((hi << 4) | lo);
 			h += 2;
@@ -1049,6 +1053,19 @@ static void ble_parse_beacon_line(const char *line)
 	}
 	if(ok == 0){
 		return;
+	}
+
+	p = strstr(line, "bid=");
+	if (p) {
+		h = p + 4u;
+		for (uint8_t b = 0; b < 6u; b++) {
+			hi = ble_hexval(h[0]);
+			lo = ble_hexval(h[1]);
+			if ((hi == 0xFFu) || (lo == 0xFFu)) { break; }
+			bid[b] = (uint8_t)((hi << 4) | lo);
+			h += 2;
+		}
+		shortid = (bid[4] << 8) + bid[5];
 	}
 
 	p = strstr(line, "rssi=");
