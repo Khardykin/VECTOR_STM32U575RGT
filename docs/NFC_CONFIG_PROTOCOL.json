@@ -1,0 +1,156 @@
+{
+  "protocol": "BCNB",
+  "version": 3,
+  "title": "MK01A_Beacon NFC binary configuration protocol",
+  "updated": "2026-12-23",
+  "spec_doc": "NFC_CONFIG_PROTOCOL.md",
+  "transport": {
+    "tag_type": "NFC Forum Type 2 (NTAG215 profile, 496 bytes user memory)",
+    "message_format": "NDEF",
+    "record": {
+      "count": 1,
+      "tnf": 2,
+      "tnf_name": "NDEF_TNF_RFC_2046 (MIME media type)",
+      "type": "application/vnd.moko.bcn",
+      "type_length": 24,
+      "short_record": true,
+      "record_header": "D2 <TYPE_LEN=0x18> <PAYLOAD_LEN=16+L>",
+      "payload": "BCNB binary configuration array (see payload_layout)"
+    },
+    "limits": {
+      "tag_message_max_bytes": 224,
+      "full_record_max_bytes": 125,
+      "readback_max_bytes": 76
+    }
+  },
+  "payload_layout": {
+    "total_size_formula": "16 + tlv_length",
+    "byte_order": "little-endian for all multi-byte integers; the device MAC is the single MSB-first field",
+    "fields": [
+      { "name": "magic", "offset": 0, "size": 4, "encoding": "ascii", "value": "BCNB", "value_hex": "42 43 4E 42", "required": true },
+      { "name": "format_version", "offset": 4, "size": 1, "encoding": "uint8", "value": 3, "required": true },
+      { "name": "device_type", "offset": 5, "size": 1, "encoding": "uint8", "value": 1, "description": "identity block, right after the format version: type of the device the record is intended for (0x01 = MK01A_Beacon, Kconfig BEACON_DEVICE_TYPE); a written record with a foreign value is rejected", "required": true },
+      { "name": "mac", "offset": 6, "size": 6, "encoding": "raw_msb_first", "description": "READ-ONLY device identity: the BLE address of THIS device (bt_id_get(), captured by the application in the bt_enable() callback), MSB first - protocol address notation, 12 hex without separators ('C123456789AB'). Never stored, never applied, no TLV tag - but MANDATORY to verify: a record whose MAC differs (or arrives before the MAC has been captured) is rejected WHOLE (-EACCES); the readback always carries the own address", "writable": false, "verified": true, "required": true },
+      { "name": "tlv_length", "offset": 12, "size": 2, "encoding": "uint16_le", "description": "length L of the TLV area that follows", "required": true },
+      { "name": "tlv_area", "offset": 14, "size": "L", "encoding": "tlv", "description": "sequence of tag(1) length(1) value(L) fields", "required": false },
+      { "name": "crc16", "offset": "14+L", "size": 2, "encoding": "uint16_le", "description": "CRC16-CCITT over payload bytes 0..14+L (everything before the CRC)" }
+    ]
+  },
+  "crc": {
+    "algorithm": "CRC-16/CCITT-FALSE",
+    "width": 16,
+    "poly": "0x1021",
+    "init": "0xFFFF",
+    "refin": false,
+    "refout": false,
+    "xorout": "0x0000",
+    "coverage": "payload bytes 0 .. 14+tlv_length",
+    "encoding": "uint16_le",
+    "note": "same function as the flash record ('BCN5') guard",
+    "reference_implementation": "def crc16_ccitt(data):\n    crc = 0xFFFF\n    for b in data:\n        crc ^= b << 8\n        for _ in range(8):\n            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF\n    return crc"
+  },
+  "fields": [
+    { "tag": 1, "tag_hex": "0x01", "name": "adv", "value_size": 1, "type": "uint8", "range": [0, 1], "description": "0 = advertising off = the storage mode (the beacon stays silent and enters System OFF when the NFC session ends; NFC/DFU still work) - the FACTORY DEFAULT since 2026-12-16: a blank/unprovisioned device boots parked, the only way out is adv=1 over NFC; 1 = advertising on (was the factory default 2026-12-08..2026-12-15, and 0 before 2026-12-08)", "persisted": true, "in_readback": true },
+    { "tag": 2, "tag_hex": "0x02", "name": "period", "value_size": 2, "type": "uint16_le", "range": [20, 10240], "unit": "ms", "description": "advertising period in milliseconds (adv interval min=max); factory default 10000 ms since 2026-12-14 (1000 ms before)", "persisted": true, "in_readback": true },
+    { "tag": 3, "tag_hex": "0x03", "name": "txp", "value_size": 1, "type": "int8", "range": [-40, 8], "unit": "dBm", "description": "radio TX power; controller snaps to the nearest supported step", "persisted": true, "in_readback": true },
+    { "tag": 5, "tag_hex": "0x05", "name": "uid", "value_size": 16, "type": "raw", "description": "device UID (not advertised)", "persisted": true, "in_readback": true },
+    { "tag": 6, "tag_hex": "0x06", "name": "net", "value_size": 10, "type": "raw", "description": "network number -> Eddystone Namespace", "persisted": true, "in_readback": true },
+    { "tag": 7, "tag_hex": "0x07", "name": "id", "value_size": 6, "type": "raw", "description": "beacon number in the network -> Eddystone Instance", "persisted": true, "in_readback": true },
+    { "tag": 8, "tag_hex": "0x08", "name": "dfu", "value_size": 1, "type": "uint8", "range": [0, 1], "description": "one-shot DFU mode entry request; RAM-only: never persisted, never rendered into the readback, lost on reboot", "persisted": false, "in_readback": false },
+    { "tag": 9, "tag_hex": "0x09", "name": "rang", "value_size": 1, "type": "int8", "range": [-100, 20], "unit": "dB", "description": "Ranging Data (Eddystone UID TxPower) calibration offset: the transmitted field = txp + rang; factory default = Kconfig BEACON_EDDYSTONE_TX_POWER_OFFSET_DB (0); calibrate by the average RSSI at 1 m on the finished enclosure (the Mirax example carries 0xC7 = -57 dBm). Added 2026-12-10 within v3 (TLV-dictionary extension; firmware older than 2026-12-10 rejects a record containing it whole - unknown tag)", "persisted": true, "in_readback": true },
+    { "tag": 10, "tag_hex": "0x0A", "name": "tlm", "value_size": 4, "type": "uint32_le", "range": [0, 4294967295], "unit": "ms", "description": "Eddystone-TLM telemetry frame period: once per this interval the TLM frame replaces the UID frame for one advertising period; 0 = TLM off. Factory default = 30000 ms (30 s) since 2026-12-21 (1800000 ms = 30 min on 2026-12-14..2026-12-20), Kconfig BEACON_EDDYSTONE_TLM_PERIOD_MS. Added 2026-12-14 within v3 (TLV-dictionary extension; firmware older than 2026-12-14 rejects a record containing it whole - unknown tag). No conflict with the Eddystone specification: it sets no minimum TLM rate (Google only recommends roughly 10% TLM duty)", "persisted": true, "in_readback": true },
+    { "tag": 11, "tag_hex": "0x0B", "name": "sleep", "value_size": 1, "type": "uint8", "range": [0, 1], "description": "ALIAS of the storage mode since the 2026-12-15 (evening) adv/sleep merge: sleep=1 is applied as adv=0 (the ONLY way into the storage mode: the beacon goes silent and enters System OFF when the NFC session ends; wake by the always-on NFC field detector into the 'storage awake' window BEACON_STORAGE_WINDOW_S = 5 s (was 15 s until 2026-12-16), a config/dfu=1 write is possible), sleep=0 is a NO-OP (the only way out is adv=1). Not a flash field anymore (the storage state is adv==0); rendered into the readback as a mirror: it reads 1 exactly when adv is 0. Added 2026-12-15 within v3 (firmware older than 2026-12-15 rejects a record containing it whole - unknown tag). See NFC_CONFIG_PROTOCOL.md section 12", "persisted": false, "in_readback": true }
+  ],
+  "decoding_rules": [
+    "identity block is read first: reject the whole record unless len >= 16, magic == 'BCNB', version == 0x03",
+    "reject unless device_type == the own device type (0x01 = MK01A_Beacon)",
+    "reject with -EACCES unless the mac field (offset 6..11, MSB first) == the own BLE address (or the MAC has not been captured yet): the record is for another physical device",
+    "reject unless payload_len == 16 + tlv_length (exact match)",
+    "reject unless crc16 matches",
+    "reject on unknown tag, wrong value length, or out-of-range value (the configuration is left unchanged; the dfu flag is committed only by a fully valid record, so failures never touch it)",
+    "partial update: only the fields present are applied, others keep current values; a repeated field is applied again, the last instance wins",
+    "on success values are validated and persisted to RAM cache + flash, and the tag readback is refreshed"
+  ],
+  "write_acceptance": [
+    "per-block verification at WRITE time (write_block_verify in src/nfc_tag.c, NFCT ISR context): each freshly written block is checked against the fixed frame structure - NDEF TLV type 0x03 and 1-byte length 1..224 (bytes 16-17), record header D2 and type length 24 (18-19), payload length = TLV length - 27 (20), MIME type (21-44), BCNB identity block: magic (45-48), version (49), device_type (50), device MAC == the own address (51-56), tlv_length LE16 = payload - 16 (57-58); a violation only marks the write session bad (write_bad) - the reader still gets a plain ACK (no NACK-driven retry storms); before the MAC is captured the MAC bytes are not checked in the ISR (the application handler still rejects such a record)",
+    "only a COMPLETE structure from a per-block-verified session is applied: once, after the reader field has stayed absent for 500 ms (NFC_WRITE_SETTLE_MS), with the full-frame CRC16, MAC and value validation in the application handler; since 2026-12-23 a session closed by the reader's HALT command (50 00) is applied after only 50 ms (NFC_HALT_SETTLE_MS fast path) with the flash persist another 50 ms later (NFC_HALT_FLUSH_DELAY_MS in src/main.c), bypassing the 3 s recent-activity window for that session end",
+    "anything else - incomplete, structurally bad, foreign (wrong device type or MAC) or CRC-invalid - is DISCARDED silently without consequences: the accepted blocks are thrown away, the canonical readback is restored, configuration/flash/dfu flag stay untouched (diag counter disc under BEACON_NFC_DIAG)"
+  ],
+  "readback_rules": [
+    "the device_type byte always carries the own device type (0x01 = MK01A_Beacon)",
+    "the mac field always carries the own BLE address (MSB first; all-zero only in the sub-second window before the bt_enable() callback)",
+    "always contains all fields with tags 0x01..0x03, 0x05..0x07, 0x09, 0x0A and 0x0B in ascending order (the device-name tag 0x04 was removed from the dictionary on 2026-12-18)",
+    "the 0x0B sleep value is a mirror of the storage state: it reads 1 exactly when adv is 0 (writing the readback back reproduces the configuration: sleep=1 re-writes adv=0, sleep=0 is a no-op)",
+    "never contains the dfu field (0x08)",
+    "writing the readback back to the tag reproduces the configuration verbatim (no-op partial update: the own device type and the own MAC pass the identity checks)"
+  ],
+  "defaults": {
+    "name": "CONFIG_BT_DEVICE_NAME",
+    "period_ms": 10000,
+    "tx_power_dbm": 0,
+    "adv_enabled": 0,
+    "ranging_offset_db": 0,
+    "tlm_period_ms": 30000,
+    "reserved_byte": 0,
+    "uid_net_id": "all 0xFF until provisioned"
+  },
+  "default_tag_message": {
+    "description": "served until the first readback refresh; MIME record with an empty BCNB array (v3, device type 0x01, all-zero MAC placeholder - replaced with the real address by the readback refresh right after bt_enable())",
+    "hex": "D2 18 10 61 70 70 6C 69 63 61 74 69 6F 6E 2F 76 6E 64 2E 6D 6F 6B 6F 2E 62 63 6E 42 43 4E 42 03 01 00 00 00 00 00 00 00 00 3E 92"
+  },
+  "examples": [
+    {
+      "name": "empty (no fields, keeps everything); device MAC C123456789AB",
+      "size": 16,
+      "hex": "42 43 4E 42 03 01 C1 23 45 67 89 AB 00 00 F3 5C"
+    },
+    {
+      "name": "full readback (factory defaults: adv=0 = the storage mode a fresh device ships in since 2026-12-16, period=10000 ms, txp=0 dBm, uid=00..0F, net=00..09, id=00..05, rang=0, tlm=30000 ms = 30 s since 2026-12-21, sleep=1 = the storage-mode mirror; no name TLV - 0x04 removed 2026-12-18); device MAC C123456789AB",
+      "size": 76,
+      "hex": "42 43 4E 42 03 01 C1 23 45 67 89 AB 3C 00 01 01 00 02 02 10 27 03 01 00 05 10 00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F 06 0A 00 01 02 03 04 05 06 07 08 09 07 06 00 01 02 03 04 05 09 01 00 0A 04 30 75 00 00 0B 01 01 0B 8A"
+    },
+    {
+      "name": "enter storage mode (adv=0 - the only way in: the beacon goes silent and enters System OFF when the NFC session ends; everything else untouched); device MAC C123456789AB",
+      "size": 19,
+      "hex": "42 43 4E 42 03 01 C1 23 45 67 89 AB 03 00 01 01 00 EE 87"
+    },
+    {
+      "name": "enter storage mode - legacy alias (sleep=1, applied as adv=0); device MAC C123456789AB",
+      "size": 19,
+      "hex": "42 43 4E 42 03 01 C1 23 45 67 89 AB 03 00 0B 01 01 0E 50"
+    },
+    {
+      "name": "exit storage mode (adv=1 - the only way out: back to the normal beacon mode; everything else untouched); device MAC C123456789AB",
+      "size": 19,
+      "hex": "42 43 4E 42 03 01 C1 23 45 67 89 AB 03 00 01 01 01 CF 97"
+    },
+    { "name": "periods (period=10000 ms = 10 s, tlm=30000 ms = 30 s, everything else untouched); device MAC C123456789AB", "size": 26, "hex": "42 43 4E 42 03 01 C1 23 45 67 89 AB 0A 00 02 02 10 27 0A 04 30 75 00 00 63 67" },
+    {
+      "name": "rang calibration (rang=-57 dBm -> 0xC7, everything else untouched); device MAC C123456789AB",
+      "size": 19,
+      "hex": "42 43 4E 42 03 01 C1 23 45 67 89 AB 03 00 09 01 C7 E4 87"
+    },
+    {
+      "name": "dfu request (dfu=1); device MAC C123456789AB",
+      "size": 19,
+      "hex": "42 43 4E 42 03 01 C1 23 45 67 89 AB 03 00 08 01 01 5E 09"
+    },
+    {
+      "name": "partial update (period=500 ms, txp=-4 dBm; the name is not writable over NFC since 2026-12-18 - a record with tag 0x04 is rejected whole); device MAC C123456789AB",
+      "size": 23,
+      "hex": "42 43 4E 42 03 01 C1 23 45 67 89 AB 07 00 02 02 F4 01 03 01 FC BE 39"
+    }
+  ],
+  "implementation": {
+    "codec": "src/beacon_config.c (beacon_config_apply_bin / beacon_config_bin_get; beacon_config_mac_set/mac/mac_ready - the read-only identity MAC)",
+    "protocol_macros": "src/beacon_config.h (BEACON_CONFIG_BIN_*)",
+    "ndef_parsing": "src/nfc_tag.c (write_block_verify per-block verification incl. MAC bytes, ndef_first_cfg_payload, NFC_CFG_RECORD_TYPE)",
+    "readback_and_write_handler": "src/main.c (nfc_config_readback_refresh / beacon_mac_capture from bt_id_get() / nfc_config_write_handler)",
+    "buffer_size_macro": "BEACON_CONFIG_BIN_SIZE_MAX = 96 (canonical readback max is 76 bytes since the name TLV 0x04 removal on 2026-12-18)",
+    "session_end_fast_path": "since 2026-12-23: the reader's T2T HALT (50 00) closes the session explicitly - the end-of-session parse runs 50 ms after the field leaves (NFC_HALT_SETTLE_MS) and the flash persist another 50 ms later (NFC_HALT_FLUSH_DELAY_MS in src/main.c), waiving the 3 s NFC_SESSION_RECENT_MS window for that session end; the flag is cleared by FIELD_DETECTED/SELECTED (a session continued after a HALT re-earns the full 500/300 ms debounce); plain departures keep 500/300 ms + the window. Requires configurator support: HALT at session end, WUPA (0x52) in re-polling while the field stays on (between HALT and the field drop the tag answers WUPA only), readback verification ~150 ms after the field is gone. Evening fix (2026-12-23): the SLEEP forced at HALT latches the initial substate of every NEXT activation (nrfx does not reset it on the field drop), which made the tag invisible to REQA-only readers (ACR122U auto-polling, phones) after the first HLTA-ended session - FIELD_LOST now restores the IDLE initial substate (init_substate_force(NRFX_NFCT_ACTIVE_STATE_IDLE)), so a new session answers REQA and WUPA again; nfc_field_lost_callback() also syncs the fast-path flag at every session end (a stale flag could previously bypass the 3 s window)",
+    "adv_sleep_merge": "2026-12-15 evening, TODO 6.1: the storage mode is adv==0 (enter: TLV 0x01 adv=0, System OFF at the NFC session end; exit: TLV 0x01 adv=1, the only way out); TLV 0x0B sleep became an alias (sleep=1 applied as adv=0, sleep=0 no-op); the flash record 'BCN5' did NOT change - byte 71 is reserved (written 0, ignored on read; legacy storage_sleep=1 records stay CRC-valid and are normalized by the next persist); no record migrations; the readback still carries 0x0B as a mirror (1 <=> adv==0); devices persisted with adv=0 start falling asleep after an OTA update - desired behavior",
+    "adv_factory_default": "0 since 2026-12-16 (BEACON_CONFIG_DEFAULT_ADV_ENABLED = 0): a blank/corrupt/'BCN1' flash record boots in the storage mode - silent, System OFF at the end of every NFC session, wake by the NFC field detector, the only way out is adv=1 over NFC; ONLY the default value changed - the wire format (frame 0x03) and the flash record 'BCN5' did not; default history: 0 (until 2026-12-08) -> 1 (2026-12-08..2026-12-15) -> 0 (since 2026-12-16)",
+    "tlm_factory_default": "30000 ms (30 s) since 2026-12-21 (BEACON_CONFIG_DEFAULT_TLM_PERIOD_MS / Kconfig BEACON_EDDYSTONE_TLM_PERIOD_MS / prj.conf; was 1800000 ms = 30 min on 2026-12-14..2026-12-20): ONLY the default value changed - the wire format (frame 0x03), the flash record 'BCN5', the TLV dictionary and the migrations did not; blank/corrupt/'BCN1' records and 'BCN2'/'BCN3'/'BCN4' migrations get the new default",
+    "history": "replaced the ASCII 'bcn:key=value;...' NDEF Text record format on 2026-11-27; v2 (2026-11-30) added the device type byte to the identity block right after the format version; v3 (2026-12-01) inserted the 6-byte READ-ONLY device MAC into the identity block right after the device type (offsets: magic 0..3, version 4, device type 5, MAC 6..11 MSB first, TLV length 12..13, TLV area 14.., total 16+L); v1/v2 records are rejected; v3 extension (2026-12-10): TLV 0x09 'rang' (Ranging Data calibration offset, int8 dB, -100..+20; the wire version stays 3 - a TLV-dictionary extension within the same framing, old firmware rejects records containing it whole as an unknown tag); the flash record was extended accordingly: 'BCN2' (72 B) -> 'BCN3' (73 B, +1 ranging_offset_db byte, CRC over 67 bytes), CRC-valid 'BCN2' records are migrated on boot (values kept, rang = the Kconfig factory default); v3 extension (2026-12-14): TLV 0x0A 'tlm' - the Eddystone-TLM frame period (uint32_le ms; 0 = TLM off; factory default 1800000 ms = 30 min, Kconfig BEACON_EDDYSTONE_TLM_PERIOD_MS; the wire version stays 3 - old firmware rejects records containing it whole as an unknown tag); the flash record was extended 'BCN3' (73 B) -> 'BCN4' (77 B, +4-byte tlm_period_ms, CRC over 71 bytes), CRC-valid 'BCN3' and 'BCN2' records are migrated on boot (values kept, tlm = the Kconfig factory default); the advertising period factory default is 10000 ms since 2026-12-14 (1000 ms before); v3 extension (2026-12-15): TLV 0x0B 'sleep' - the storage (warehouse) mode request (uint8 0|1; 1 = silent + System OFF deep sleep when the NFC session ends, wake by the NFC field detector into the 15 s awake window; a record with adv=1 clears sleep automatically; factory default 0); the flash record was extended 'BCN4' (77 B) -> 'BCN5' (78 B, +1 storage_sleep byte, CRC over 72 bytes), CRC-valid 'BCN2'/'BCN3'/'BCN4' records are migrated on boot (values kept, sleep = 0 - a firmware update never puts a running beacon to sleep); v3 dictionary change (2026-12-18): TLV 0x04 'name' REMOVED - the device name is no longer configurable over NFC (it left the air the same day, BEACON_EDDYSTONE_NAME_IN_SCAN_RSP=n, energy); firmware 2026-12-18+ rejects a record carrying it whole as an unknown tag; the canonical readback no longer carries the name (max 76 bytes, BEACON_CONFIG_BIN_SIZE_MAX 160 -> 96); the wire version stays 3 and the flash record 'BCN5' did NOT change (the name bytes stay: the CONFIG_BT_DEVICE_NAME default feeds the DFU-mode scan response and the Eddystone scan response with BEACON_EDDYSTONE_NAME_IN_SCAN_RSP=y); see NFC_CONFIG_PROTOCOL.md section 12"
+  }
+}
