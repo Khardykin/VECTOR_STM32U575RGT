@@ -663,4 +663,15 @@
                                          часов RTC (PLAN п.62).              */
 #endif
 
+/* --- NFC (Nfs_vector): чтение MAC маячка MK01A через CLRC66301 --- */
+#ifndef VECTOR_NFS_POLL_MS
+#define VECTOR_NFS_POLL_MS          40u
+#endif
+#ifndef VECTOR_NFS_MIN_TIMEOUT_MS
+#define VECTOR_NFS_MIN_TIMEOUT_MS   300u
+#endif
+#ifndef VECTOR_NFS_READ_RETRY
+#define VECTOR_NFS_READ_RETRY       3u
+#endif
+
 #endif /* VECTOR_CONFIG_H */

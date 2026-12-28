@@ -24,6 +24,11 @@
 #include <stdint.h>
 #include "mfrc630_def.h"
 
+/* Печать драйвера по умолчанию молчит (vlog не поддерживает %hhX/%02X). */
+#ifndef MFRC630_PRINTF
+#define MFRC630_PRINTF(...)  ((void)0)
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -239,6 +244,24 @@ void mfrc630_timer_set_value(uint8_t timer, uint16_t value);
   @return Текущее значение.
  */
 uint16_t mfrc630_timer_get_value(uint8_t timer);
+
+uint16_t mfrc630_iso14443a_WUPA_REQA(uint8_t instruction);
+void mfrc630_AN1102_recommended_registers(uint8_t protocol);
+void mfrc630_AN1102_recommended_registers_skip(uint8_t protocol, uint8_t skip);
+void mfrc630_AN1102_recommended_registers_no_transmitter(uint8_t protocol);
+void mfrc630_AN11145_start_IQ_measurement(void);
+void mfrc630_AN11145_stop_IQ_measurement(void);
+void mfrc630_cmd_read_E2(uint16_t address, uint16_t length);
+void mfrc630_cmd_load_reg(uint16_t address, uint8_t regaddr, uint16_t length);
+void mfrc630_cmd_load_key_E2(uint8_t key_nr);
+void mfrc630_cmd_load_key(const uint8_t* key);
+void mfrc630_cmd_auth(uint8_t key_type, uint8_t block_address, const uint8_t* card_uid);
+uint8_t mfrc630_transfer_E2_page(uint8_t* dest, uint8_t page);
+uint8_t mfrc630_MF_auth(const uint8_t* uid, uint8_t key_type, uint8_t block);
+uint8_t mfrc630_MF_read_block(uint8_t block_address, uint8_t* dest);
+uint8_t mfrc630_MF_write_block(uint8_t block_address, const uint8_t* source);
+void mfrc630_MF_deauth(void);
+void mfrc630_MF_example_dump(void);
 
 #ifdef __cplusplus
 }

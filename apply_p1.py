@@ -1,82 +1,92 @@
-"""
-Перевод разбора пакета ГА на SNS_Dev_Type (без промежуточного str_ble_data_set_t).
-Пакет компактный: только включённые каналы, выключенных в пакете нет.
-"""
-import shutil
+# -*- coding: utf-8 -*-
+# apply_nfs_drv.py — правки драйвера/конфига под Nfs_vector. Запуск: py apply_nfs_drv.py
+import os, re, shutil, sys
+R = os.path.dirname(os.path.abspath(__file__))
+def P(r): return os.path.join(R, r)
+def rd(r): return open(P(r), encoding='utf-8').read()
+def wr(r, s): open(P(r), 'w', encoding='utf-8', newline='\n').write(s)
+def bk(r):
+    s, b = P(r), P(r) + '.bak_nfs'
+    if os.path.isfile(s) and not os.path.isfile(b): shutil.copy2(s, b)
+ok = True
+def fail(m):
+    global ok; ok = False; print("  [ОШИБКА] " + m)
 
-BLE_C = "Core/VectorLib/Src/Ble_vector.c"
-BAK   = BLE_C + ".bak_gas"
+# --- mfrc630.h: PRINTF + прототипы ---
+r = 'Core/VectorLib/Src/MFRC630/mfrc630.h'; h = rd(r); ch = False
+if '#define MFRC630_PRINTF' not in h:
+    a = '#include <stdint.h>\n#include "mfrc630_def.h"\n'
+    if a in h:
+        h = h.replace(a, a + '\n/* Печать драйвера по умолчанию молчит (vlog не поддерживает %hhX/%02X). */\n#ifndef MFRC630_PRINTF\n#define MFRC630_PRINTF(...)  ((void)0)\n#endif\n', 1); ch = True
+    else: fail('mfrc630.h: якорь include')
+if 'mfrc630_AN1102_recommended_registers(uint8_t protocol);' not in h:
+    t = '#ifdef __cplusplus\n}\n#endif\n\n#endif  /* MFRC630_H_ */'
+    proto = ('uint16_t mfrc630_iso14443a_WUPA_REQA(uint8_t instruction);\n'
+             'void mfrc630_AN1102_recommended_registers(uint8_t protocol);\n'
+             'void mfrc630_AN1102_recommended_registers_skip(uint8_t protocol, uint8_t skip);\n'
+             'void mfrc630_AN1102_recommended_registers_no_transmitter(uint8_t protocol);\n'
+             'void mfrc630_AN11145_start_IQ_measurement(void);\n'
+             'void mfrc630_AN11145_stop_IQ_measurement(void);\n'
+             'void mfrc630_cmd_read_E2(uint16_t address, uint16_t length);\n'
+             'void mfrc630_cmd_load_reg(uint16_t address, uint8_t regaddr, uint16_t length);\n'
+             'void mfrc630_cmd_load_key_E2(uint8_t key_nr);\n'
+             'void mfrc630_cmd_load_key(const uint8_t* key);\n'
+             'void mfrc630_cmd_auth(uint8_t key_type, uint8_t block_address, const uint8_t* card_uid);\n'
+             'uint8_t mfrc630_transfer_E2_page(uint8_t* dest, uint8_t page);\n'
+             'uint8_t mfrc630_MF_auth(const uint8_t* uid, uint8_t key_type, uint8_t block);\n'
+             'uint8_t mfrc630_MF_read_block(uint8_t block_address, uint8_t* dest);\n'
+             'uint8_t mfrc630_MF_write_block(uint8_t block_address, const uint8_t* source);\n'
+             'void mfrc630_MF_deauth(void);\n'
+             'void mfrc630_MF_example_dump(void);\n\n')
+    if t in h: h = h.replace(t, proto + t, 1); ch = True
+    else: fail('mfrc630.h: хвост')
+if ch: bk(r); wr(r, h); print('[1] mfrc630.h дополнен')
+else: print('[1] mfrc630.h уже ok')
 
-NEW_FUNC = '''/**
- * @brief  Payload DevType 4 (AVIS) -> сразу в SNS_Dev_Type (stg.Connected_device).
- * @param  p    payload (шапка 6 Б + компактные записи каналов); len - длина.
- * @retval Нет. Контекст: BLE-поток (ble_parse_devdata).
- *
- * [B2] Пакет КОМПАКТНЫЙ: в нём только записи ВКЛЮЧЁННЫХ каналов подряд,
- * выключенных каналов в пакете НЕТ. Разворот по маске: k-я запись пакета ->
- * Sensor[позиция k-го установленного бита в sensors_enabled].
- * Выключенные каналы -> channel = 0xFF.
- * Промежуточный слой (str_ble_data_set_t / rx_data_set) не используется.
- */
-static void ble_apply_gas_payload(const uint8_t *p, uint16_t len)
-{
-\tSNS_Dev_Type *d = &ble_state.stg.Connected_device;
-\tuint8_t ver, sens_en, n_ch, rec_size, wire_idx;
-\tuint16_t off;
-\tuint32_t agg = 0;
-\tuint8_t i;
+# --- mfrc630.c: read_reg=0, guard IRQ, (void)data ---
+r = 'Core/VectorLib/Src/MFRC630/mfrc630.c'; c = rd(r); ch = False
+if 'uint8_t val = 0;' not in c:
+    a = 'uint8_t mfrc630_read_reg(uint8_t reg) {\n  uint8_t val;\n'
+    if a in c:
+        c = c.replace(a, 'uint8_t mfrc630_read_reg(uint8_t reg) {\n  uint8_t val = 0;   /* 0 при ошибке I2C */\n', 1); ch = True
+    else: fail('mfrc630.c: read_reg')
+if 'irq_guard' not in c:
+    pat = re.compile(r'( *)while \(!\(irq1_value & \(1 << timer_for_timeout\)\)\) \{\n( *)irq1_value = mfrc630_irq1\(\);\n')
+    cnt = [0]
+    def repl(m):
+        cnt[0] += 1; i, i2 = m.group(1), m.group(2)
+        return (i + 'uint32_t irq_guard = 0;   /* страховка: чип не отвечает по I2C */\n'
+                + i + 'while (!(irq1_value & (1 << timer_for_timeout))) {\n'
+                + i2 + 'irq1_value = mfrc630_irq1();\n'
+                + i2 + 'if (++irq_guard > 5000u) break;\n')
+    c = pat.sub(repl, c)
+    if cnt[0] != 7: fail('mfrc630.c: циклов IRQ %d, ожидалось 7' % cnt[0])
+    s = c.index('uint8_t mfrc630_MF_write_block('); e = c.index('void mfrc630_MF_deauth(')
+    body = c[s:e]; d = 'uint32_t irq_guard = 0;   /* страховка: чип не отвечает по I2C */'
+    i1 = body.index(d); i2 = body.index(d, i1 + 1)
+    body = body[:i2] + body[i2:].replace(d, 'irq_guard = 0;   /* сброс перед вторым этапом записи */', 1)
+    c = c[:s] + body + c[e:]; ch = True
+if '(void)data;' not in c:
+    a = 'void mfrc630_print_block(const uint8_t* data, uint16_t len) {\n  uint16_t i;\n'
+    if a in c:
+        c = c.replace(a, a + '  (void)data;   /* MFRC630_PRINTF может быть no-op */\n', 1); ch = True
+    else: fail('mfrc630.c: print_block')
+if ch: bk(r); wr(r, c); print('[2] mfrc630.c: надёжность')
+else: print('[2] mfrc630.c уже ok')
 
-\tif (len < SIZE_STR_BLE_DATA_SET_HDR) { return; }
+# --- vector_config.h: VECTOR_NFS_* ---
+r = 'Core/VectorLib/Inc/vector_config.h'; v = rd(r)
+if 'VECTOR_NFS_POLL_MS' in v:
+    print('[3] vector_config.h уже ok')
+else:
+    t = '#endif /* VECTOR_CONFIG_H */'
+    if t in v:
+        blk = ('/* --- NFC (Nfs_vector): чтение MAC маячка MK01A через CLRC66301 --- */\n'
+               '#ifndef VECTOR_NFS_POLL_MS\n#define VECTOR_NFS_POLL_MS          40u\n#endif\n'
+               '#ifndef VECTOR_NFS_MIN_TIMEOUT_MS\n#define VECTOR_NFS_MIN_TIMEOUT_MS   300u\n#endif\n'
+               '#ifndef VECTOR_NFS_READ_RETRY\n#define VECTOR_NFS_READ_RETRY       3u\n#endif\n\n')
+        bk(r); wr(r, v.replace(t, blk + t, 1)); print('[3] vector_config.h: VECTOR_NFS_*')
+    else: fail('vector_config.h: финальный #endif')
 
-\t/* Шапка 6 Б: [0]=ver, [1]=dev_id, [2]=hw, [3]=fw, [4]=charge, [5]=sensors_enabled(биты 0..4) */
-\tver     = p[0];
-\tsens_en = (uint8_t)(p[5] & 0x1Fu);
-
-\t/* Число включённых каналов = число записей в пакете */
-\tn_ch = 0;
-\tfor (i = 0; i < COUNT_CHAN_BLE; i++) {
-\t\tif ((sens_en & (uint8_t)(1u << i)) != 0u) { n_ch++; }
-\t}
-
-\t/* Размер записи канала по версии пакета */
-\tif (ver == BLE_DATA_STRUCT_VER) {
-\t\trec_size = SIZE_BLE_SENSOR_REC_V3;\t/* 6 Б */
-\t} else if (ver == 2u) {
-\t\trec_size = SIZE_BLE_SENSOR_REC_V2;\t/* 5 Б, legacy */
-\t} else {
-\t\tLOG_W(VLOG_M_COM, "BLE: gas ver %u unknown", (unsigned)ver);
-\t\treturn;
-\t}
-\tif (len < (uint16_t)(SIZE_STR_BLE_DATA_SET_HDR + rec_size * (uint16_t)n_ch)) {
-\t\tLOG_W(VLOG_M_COM, "BLE: gas pkt short %u", (unsigned)len);
-\t}
-
-\t/* Заполняем шапку SNS_Dev_Type */
-\td->dev_id                 = p[1];
-\td->HardwareVersion        = p[2];
-\td->FirmwareVersion        = p[3];
-\td->battery_charge_percent = p[4];
-
-\t/* [B2] Разворот компактных записей по маске:
-\t   запись пакета с wire_idx -> Sensor[номер канала = позиция бита в маске] */
-\toff = SIZE_STR_BLE_DATA_SET_HDR;
-\twire_idx = 0u;
-\tfor (i = 0; i < COUNT_CHAN_BLE; i++) {
-\t\tif ((sens_en & (uint8_t)(1u << i)) != 0u) {
-\t\t\t/* Канал включён -> берём очередную запись из пакета */
-\t\t\tif ((uint16_t)(off + rec_size) > len) { break; }
-\t\t\td->Sensor[i].channel          = i;
-\t\t\td->Sensor[i].num_formula_gas  = p[off];
-\t\t\td->Sensor[i].ConcentrationVal = (float)(uint16_t)(p[off + 1u] | ((uint16_t)p[off + 2u] << 8));
-\t\t\td->Sensor[i].StateErr         = p[off + 3u];
-\t\t\tif (ver == BLE_DATA_STRUCT_VER) {
-\t\t\t\td->Sensor[i].Setting = (uint16_t)(p[off + 4u] | ((uint16_t)p[off + 5u] << 8));
-\t\t\t} else {
-\t\t\t\td->Sensor[i].Setting = p[off + 4u];\t/* ver2: Setting u8 */
-\t\t\t}
-\t\t\tagg |= d->Sensor[i].StateErr;
-\t\t\toff = (uint16_t)(off + rec_size);
-\t\t\twire_idx++;
-\t\t} else {
-\t\t\t/* [B2] Канал выключен (отсутствует в пакете) -> помечаем 0xFF */
-\t\t\td->
+print('\nИтог: ' + ('ВСЕ ПРИМЕНЕНО' if ok else 'ЕСТЬ ОШИБКИ'))
+sys.exit(0 if ok else 1)

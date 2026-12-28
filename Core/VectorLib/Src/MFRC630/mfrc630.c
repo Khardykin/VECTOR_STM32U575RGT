@@ -64,7 +64,7 @@ static int _mfrc630_i2c_read_fifo(uint8_t* rx, uint16_t len, uint32_t timeout) {
  * Register interaction functions (I2C).
  * ------------------------------------------------------------------------ */
 uint8_t mfrc630_read_reg(uint8_t reg) {
-  uint8_t val;
+  uint8_t val = 0;   /* 0 при ошибке I2C */
   _mfrc630_i2c_read_reg(reg, &val, MFRC630_I2C_TIMEOUT_MS);
   return val;
 }
@@ -187,6 +187,7 @@ uint8_t mfrc630_transfer_E2_page(uint8_t* dest, uint8_t page) {
 
 void mfrc630_print_block(const uint8_t* data, uint16_t len) {
   uint16_t i;
+  (void)data;   /* MFRC630_PRINTF может быть no-op */
   for (i=0; i < len; i++) {
     MFRC630_PRINTF("%02X ", data[i]);
   }
@@ -351,8 +352,10 @@ uint16_t mfrc630_iso14443a_WUPA_REQA(uint8_t instruction) {
   MFRC630_PRINTF("Sending REQA\n");
   // block until we are done
   uint8_t irq1_value = 0;
+  uint32_t irq_guard = 0;   /* страховка: чип не отвечает по I2C */
   while (!(irq1_value & (1 << timer_for_timeout))) {
     irq1_value = mfrc630_irq1();
+    if (++irq_guard > 5000u) break;
     if (irq1_value & MFRC630_IRQ1_GLOBAL_IRQ) {  // either ERR_IRQ or RX_IRQ
       break;  // stop polling irq1 and quit the timeout loop.
     }
@@ -484,8 +487,10 @@ uint8_t mfrc630_iso14443a_select(uint8_t* uid, uint8_t* sak) {
 
       // block until we are done
       uint8_t irq1_value = 0;
+      uint32_t irq_guard = 0;   /* страховка: чип не отвечает по I2C */
       while (!(irq1_value & (1 << timer_for_timeout))) {
         irq1_value = mfrc630_irq1();
+        if (++irq_guard > 5000u) break;
         // either ERR_IRQ or RX_IRQ or Timer
         if (irq1_value & MFRC630_IRQ1_GLOBAL_IRQ) {
           break;  // stop polling irq1 and quit the timeout loop.
@@ -621,8 +626,10 @@ uint8_t mfrc630_iso14443a_select(uint8_t* uid, uint8_t* sak) {
 
     // Block until we are done...
     uint8_t irq1_value = 0;
+    uint32_t irq_guard = 0;   /* страховка: чип не отвечает по I2C */
     while (!(irq1_value & (1 << timer_for_timeout))) {
       irq1_value = mfrc630_irq1();
+      if (++irq_guard > 5000u) break;
       if (irq1_value & MFRC630_IRQ1_GLOBAL_IRQ) {  // either ERR_IRQ or RX_IRQ
         break;  // stop polling irq1 and quit the timeout loop.
       }
@@ -713,8 +720,10 @@ uint8_t mfrc630_MF_auth(const uint8_t* uid, uint8_t key_type, uint8_t block) {
   mfrc630_cmd_auth(key_type, block, uid);
 
   // block until we are done
+  uint32_t irq_guard = 0;   /* страховка: чип не отвечает по I2C */
   while (!(irq1_value & (1 << timer_for_timeout))) {
     irq1_value = mfrc630_irq1();
+    if (++irq_guard > 5000u) break;
     if (irq1_value & MFRC630_IRQ1_GLOBAL_IRQ) {
       break;  // stop polling irq1 and quit the timeout loop.
     }
@@ -763,8 +772,10 @@ uint8_t mfrc630_MF_read_block(uint8_t block_address, uint8_t* dest) {
   mfrc630_cmd_transceive(send_req, 2);
 
   // block until we are done
+  uint32_t irq_guard = 0;   /* страховка: чип не отвечает по I2C */
   while (!(irq1_value & (1 << timer_for_timeout))) {
     irq1_value = mfrc630_irq1();
+    if (++irq_guard > 5000u) break;
     if (irq1_value & MFRC630_IRQ1_GLOBAL_IRQ) {
       break;  // stop polling irq1 and quit the timeout loop.
     }
@@ -826,8 +837,10 @@ uint8_t mfrc630_MF_write_block(uint8_t block_address, const uint8_t* source) {
   mfrc630_cmd_transceive(send_req, 2);
 
   // block until we are done
+  uint32_t irq_guard = 0;   /* страховка: чип не отвечает по I2C */
   while (!(irq1_value & (1 << timer_for_timeout))) {
     irq1_value = mfrc630_irq1();
+    if (++irq_guard > 5000u) break;
     if (irq1_value & MFRC630_IRQ1_GLOBAL_IRQ) {
       break;  // stop polling irq1 and quit the timeout loop.
     }
@@ -860,8 +873,10 @@ uint8_t mfrc630_MF_write_block(uint8_t block_address, const uint8_t* source) {
   mfrc630_cmd_transceive(source, 16);
 
   // block until we are done
+  irq_guard = 0;   /* сброс перед вторым этапом записи */
   while (!(irq1_value & (1 << timer_for_timeout))) {
     irq1_value = mfrc630_irq1();
+    if (++irq_guard > 5000u) break;
     if (irq1_value & MFRC630_IRQ1_GLOBAL_IRQ) {
       break;  // stop polling irq1 and quit the timeout loop.
     }
