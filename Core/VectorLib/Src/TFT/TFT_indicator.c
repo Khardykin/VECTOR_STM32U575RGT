@@ -1959,7 +1959,7 @@ void LCD_SubMenuConnect(SNS_CFG *pSnsCfg, uint8_t num)
 	  берёт навигация в menu_navigate. Меняется здесь - только эта таблица. */
 static uint8_t LCD_ConnectRows(uint8_t dev)
 {
-	static const uint8_t rows[4] = { 1u, 7u, 1u, 16u };
+	static const uint8_t rows[4] = { 1u, 7u, 1u, 2u };
 
 	if (dev >= (uint8_t)(sizeof(rows) / sizeof(rows[0]))) { return 0u; }
 	return rows[dev];
@@ -1972,9 +1972,26 @@ static uint8_t LCD_ConnectRows(uint8_t dev)
 	  от источника не зависит. КОНТЕКСТ: поток LVGL Task. */
 static void LCD_ConnectMac(uint8_t dev, uint8_t idx, uint8_t *mac)
 {
-	(void)dev;
-	(void)idx;
-	for (uint8_t i = 0u; i < 6u; i++) { mac[i] = 0u; }
+	uint8_t s = 0;
+	if(dev == CONNECT_DEV_GAS){
+		s = 0;
+	}
+	else if(dev == CONNECT_DEV_BRACELET){
+		s = 1;
+	}
+	else if(dev == CONNECT_DEV_PPE){
+		s = 2;
+	}
+
+	s += idx;
+	memcpy(mac, Sns_Cfg_struct.Config_ble.slot[s].mac_addr, 6);
+}
+
+static void LCD_ConnectNamespace(uint8_t dev, uint8_t idx, uint8_t *Name)
+{
+	if(dev == CONNECT_DEV_BEACON){
+		memcpy(Name, Sns_Cfg_struct.Config_ble.beacon[idx].namespace, 10);
+	}
 }
 
 /* Экран «список устройств выбранного типа» (SCREEN_CONNECT_DEVICE_LIST):
@@ -2017,7 +2034,8 @@ void LCD_SubMenuDeviceList(uint8_t dev, uint8_t num)
 	for (uint8_t i = 0u; i < 3u; i++)
 	{
 		uint8_t idx = (uint8_t)(start + i);
-		uint8_t mac[6];
+		uint8_t mac[6] = {0};
+		uint8_t namespace[10] = {0};
 		char    num_str[8];
 		char    mac_str[18];
 
@@ -2030,11 +2048,22 @@ void LCD_SubMenuDeviceList(uint8_t dev, uint8_t num)
 			continue;
 		}
 
-		LCD_ConnectMac(dev, idx, mac);
-		snprintf(num_str, sizeof(num_str), "%u", (unsigned)(idx + 1u));
-		snprintf(mac_str, sizeof(mac_str), "%02X:%02X:%02X:%02X:%02X:%02X",
-				 (unsigned)mac[0], (unsigned)mac[1], (unsigned)mac[2],
-				 (unsigned)mac[3], (unsigned)mac[4], (unsigned)mac[5]);
+		if(dev == CONNECT_DEV_BEACON){
+			LCD_ConnectNamespace(dev, idx, namespace);
+			snprintf(num_str, sizeof(num_str), "%u", (unsigned)(idx + 1u));
+			snprintf(mac_str, sizeof(mac_str), "%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X",
+					 (unsigned)namespace[0], (unsigned)namespace[1], (unsigned)namespace[2],
+					 (unsigned)namespace[3], (unsigned)namespace[4], (unsigned)namespace[5],
+					 (unsigned)namespace[6], (unsigned)namespace[7], (unsigned)namespace[8],
+					 (unsigned)namespace[9]);
+		}
+		else{
+			LCD_ConnectMac(dev, idx, mac);
+			snprintf(num_str, sizeof(num_str), "%u", (unsigned)(idx + 1u));
+			snprintf(mac_str, sizeof(mac_str), "%02X:%02X:%02X:%02X:%02X:%02X",
+					 (unsigned)mac[0], (unsigned)mac[1], (unsigned)mac[2],
+					 (unsigned)mac[3], (unsigned)mac[4], (unsigned)mac[5]);
+		}
 
 		ui_set_obj_align(labelsLeft[i], LV_ALIGN_LEFT_MID);
 		ui_set_label_text(labelsLeft[i], num_str);
@@ -2057,7 +2086,19 @@ void LCD_SubMenuDeviceList(uint8_t dev, uint8_t num)
 		 КОНТЕКСТ: поток LVGL Task. */
 void LCD_MacScan(uint8_t *mac)
 {
+#if CONFIG_NFS
+	nfs_vector_status_t st = nfs_vector_read_mac(VECTOR_NFS_MIN_TIMEOUT_MS);
+	if ((st == NFS_OK) && nfs_vector_has_valid_mac()){
+		nfs_vector_get_mac(mac);
+	}
+#else
 	for (uint8_t i = 0u; i < 6u; i++) { mac[i] = 0u; }
+#endif
+}
+
+uint8_t LCD_MacScanGet(uint8_t *mac)
+{
+	return nfs_vector_get_mac(mac);
 }
 
 /* Сохранить MAC в таблицу используемых адресов. ЗАГЛУШКА: таблицы и её
@@ -2066,9 +2107,25 @@ void LCD_MacScan(uint8_t *mac)
 		 (Menu_vector, подтверждение в окне MAC). */
 void LCD_MacStore(uint8_t dev, uint8_t idx, const uint8_t mac[6])
 {
+#if CONFIG_NFS
+	uint8_t s = 0;
+	if(dev == CONNECT_DEV_GAS){
+		s = 0;
+	}
+	else if(dev == CONNECT_DEV_BRACELET){
+		s = 1;
+	}
+	else if(dev == CONNECT_DEV_PPE){
+		s = 2;
+	}
+
+	s += idx;
+	memcpy(Sns_Cfg_struct.Config_ble.slot[s].mac_addr, mac, 6);
+#else
 	(void)dev;
 	(void)idx;
 	(void)mac;
+#endif
 }
 
 /* Всплывающее окно подтверждения MAC (SCREEN_CONNECT_DEVICE_MAC): читает MAC
@@ -2077,13 +2134,17 @@ void LCD_MacStore(uint8_t dev, uint8_t idx, const uint8_t mac[6])
 		 КОНТЕКСТ: поток LVGL Task (Menu_Draw). */
 void LCD_MacInput(uint8_t btn)
 {
-	uint8_t mac[6];
+	uint8_t mac[6] = {0};
 	char    mac_str[18];
 
-	LCD_MacScan(mac);
-	snprintf(mac_str, sizeof(mac_str), "%02X:%02X:%02X:%02X:%02X:%02X",
-			 (unsigned)mac[0], (unsigned)mac[1], (unsigned)mac[2],
-			 (unsigned)mac[3], (unsigned)mac[4], (unsigned)mac[5]);
+	if(LCD_MacScanGet(mac)){
+		snprintf(mac_str, sizeof(mac_str), "%02X:%02X:%02X:%02X:%02X:%02X",
+					 (unsigned)mac[0], (unsigned)mac[1], (unsigned)mac[2],
+					 (unsigned)mac[3], (unsigned)mac[4], (unsigned)mac[5]);
+	}
+	else{
+		snprintf(mac_str, sizeof(mac_str), "--:--:--:--:--:--");
+	}
 	ui_update_input_panel_mac(mac_str, btn);
 }
 

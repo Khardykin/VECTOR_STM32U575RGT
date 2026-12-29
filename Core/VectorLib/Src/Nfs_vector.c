@@ -62,7 +62,7 @@
 
 /*! Актуальный MAC (MSB first). Публичный по Nfs_vector.h; запись - только
  *  через nfs_vector_read_mac(). До первого успеха содержимое не определено. */
-uint8_t nfs_vector_mac[6];
+uint8_t nfs_vector_mac[6] = {0};
 
 /*! Флаг: MAC успешно считан и валиден хотя бы один раз. */
 static bool nfs_vector_mac_valid = false;
@@ -361,6 +361,8 @@ nfs_vector_status_t nfs_vector_read_mac(uint32_t timeout_ms)
     const uint32_t t0 = VTICK_MS();
     nfs_vector_status_t last = NFS_ERR_NO_TAG;
     uint8_t mac[6] = {0};
+    memset(nfs_vector_mac, 0, 6);
+    nfs_vector_mac_valid = false;
 
     /* Шаг 1: idle + протокол 106 + поле вкл. */
     mfrc630_cmd_idle();

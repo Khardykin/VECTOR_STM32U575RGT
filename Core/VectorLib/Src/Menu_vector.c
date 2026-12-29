@@ -1483,7 +1483,7 @@ static void menu_navigate(void)
          прошивкой): для остальных g2 LONG игнорируется. */
       if ((g2 == (uint8_t)GEST_LONG) &&
           (CONNECT_DEV_MAC_EDIT(menu_status.connect_dev) != 0u)){
-        uint8_t mac[6];
+        uint8_t mac[6] = {0};
         LCD_MacScan(mac);
         if (mac_is_valid(mac) != 0u){
           /* Строку запоминаем: Menu_GoTo сбросит state_submenu в 0 - на экране
@@ -1514,7 +1514,7 @@ static void menu_navigate(void)
          ГА и маяков действие невозможно (окно для них и не открывается). */
       if (menu_as_short(g1) == (uint8_t)GEST_SHORT){
         if (menu_status.state_submenu == 0u){
-          uint8_t mac[6];
+          uint8_t mac[6] = {0};
           LCD_MacScan(mac);
           /* Невалидный (целиком нули/0xFF) MAC не сохраняем. */
           if (mac_is_valid(mac) != 0u){
@@ -1800,6 +1800,13 @@ void Button_Run_Start(void)
 		Battery_Init();
 
 		sensors_init();
+		//------------------------------------------------------------------------
+		/* Инициализация NFC-трансивера CLRC66301 при включении прибора.
+		 * nfs_vector_init() допустим и до планировщика (ожидание числом
+		 * проходов цикла). КОНТЕКСТ: поток LVGL Task.                  */
+#if VECTOR_NFS
+		nfs_vector_init();
+#endif
 		//------------------------------------------------------------------------
 		// Индикация (замечание автора): НЕБЛОКИРУЮЩЕ - через движок индикации
 		// Alert_vector: 3 писка ИЗ ПАМЯТИ МК (audio_beep - клип 240 мс во

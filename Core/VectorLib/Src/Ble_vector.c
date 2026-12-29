@@ -1097,7 +1097,7 @@ static void ble_parse_beacon_line(const char *line)
 static void ble_parse_ppe_line(const char *line)
 {
 	const char *p;
-	uint8_t mac[6];
+	uint8_t mac[6] = {0};
 	int16_t rssi = -128;
 	uint8_t s, idx = 0xFF, ord = 0u;
 	p = strstr(line, "addr=");
@@ -1178,7 +1178,7 @@ static void ble_parse_bleaddr(void)
 	const uint8_t *r = ble_state.buffer_uart.receive;
 	uint16_t len = ble_state.buffer_uart.len;
 	uint16_t i = 0;
-	uint8_t mac[6];
+	uint8_t mac[6] = {0};
 	uint8_t got = 0u;
 
 	while ((uint16_t)(i + 12u) <= len) {

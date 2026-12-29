@@ -211,10 +211,10 @@ enum {
 typedef enum
 {
   CONNECT_NO = 0,
-  CONNECT_DEV_BEACON,
-  CONNECT_DEV_PPE,
-  CONNECT_DEV_BRACELET,
   CONNECT_DEV_GAS,
+  CONNECT_DEV_BRACELET,
+  CONNECT_DEV_PPE,
+  CONNECT_DEV_BEACON,
   CONNECT_DEV_COUNT
 } connect_dev_type_t;
 
@@ -274,14 +274,10 @@ typedef struct//
    sizeof(Config_ble) (Command_vector.c, ble_reg_access), поэтому структура
    может расти без правки карты.
 
-   SNS_BLE_COUNT - ёмкость таблицы комплекта: BLE_BEACONS_MAX маяков +
-   BLE_PPE_MAX единиц СИЗ + AVIS + браслет. Это состав комплекта, а НЕ лимиты
-   блоков LoRa; факт занятости слотов - SNS_Ble_Type.slot_count.
-
    ТИП СЛОТА: хранится в нумерации connect_dev_type_t (CONNECT_DEV_*), как
    порядок строк экрана "Контроль оборудования". В протоколе BLE (MACSET/
-   MSDGET, Mirax-Ble-protocol-v1 п.5) DevType ДРУГОЙ: 1 маяк, 2 СИЗ,
-   3 браслет, 4 AVIS. Конвертация - при сборке MACSET/разборе MSDGET.
+   MSDGET) DevType ДРУГОЙ: 1 AVIS, 2 браслет, 3 СИЗ.
+   Конвертация - при сборке MACSET/разборе MSDGET.
    Пустой слот = MAC из нулей (тип при этом не значим).                       */
 #define SNS_BLE_COUNT (BLE_PPE_MAX + 2u)	/*  */
 

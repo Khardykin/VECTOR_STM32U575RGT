@@ -204,6 +204,7 @@ extern void LCD_SubMenuDeviceList(uint8_t dev, uint8_t num);
 extern void LCD_MacInput(uint8_t btn);
 /* MAC, считанный с интерфейса связи (сканер пока не реализован - нули). */
 extern void LCD_MacScan(uint8_t *mac);
+extern uint8_t LCD_MacScanGet(uint8_t *mac);
 /* Сохранить MAC в таблицу используемых адресов (заглушка: таблицы пока нет). */
 extern void LCD_MacStore(uint8_t dev, uint8_t idx, const uint8_t mac[6]);
 /* Окно выбора языка (SCREEN_SETTING_LANGUAGE): lang - RUS/EN, rank - 0 поле

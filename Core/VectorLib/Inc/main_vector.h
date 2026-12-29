@@ -50,6 +50,14 @@
 #include "tx_api.h"         /* ThreadX: TX_DISABLE/TX_RESTORE, tx_time_get */
 //--------------------------------------------------------------------------------------------------------------
 /* 5. Модули прибора (каждый под своим CONFIG_*) */
+#if CONFIG_BLE
+	#include "Ble_vector.h"     /* BLE-модуль MK01: мастерская сторона, порт Ble_mk01 (CONFIG_BLE) */
+#endif
+
+#if CONFIG_NFS
+	#include "Nfs_vector.h"
+#endif
+
 #if CONFIG_LORA
 	#include "Lora_S7678S.h"
 #endif
@@ -71,7 +79,6 @@
 #endif
 
 #include "buffer.h"
-#include "Ble_vector.h"     /* BLE-модуль MK01: мастерская сторона, порт Ble_mk01 (CONFIG_BLE) */
 #include "Alert_vector.h"   /* ЕДИНЫЙ модуль индикации: статусы/тревоги (Alert_Tick 100 мс) + движок свет/звук/вибро (Alert_IndicationTick ~10 мс).
                                Notify_vector.c/.h удалены - движок перенесён сюда (указание автора) */
 #include "Menu_vector.h"    /* основа слоя меню: экраны + жесты кнопок (CONFIG_DISPLAY) */
