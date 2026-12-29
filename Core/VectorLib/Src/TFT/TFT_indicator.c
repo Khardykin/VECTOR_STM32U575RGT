@@ -1966,24 +1966,35 @@ static uint8_t LCD_ConnectRows(uint8_t dev)
 }
 
 /* MAC-адрес устройства dev (0..3), строка idx (0..LCD_ConnectRows-1).
-	  ЗАГЛУШКА: источника MAC в проекте пока нет (CONFIG_BLE = 0, MAC-таблица
-	  конфигуратора в Ble_vector.c не разбирается) - отдаём нули. Когда появится
-	  транспорт (Ble_telemetry / MAC-таблица), заполнять здесь: экранный формат
-	  от источника не зависит. КОНТЕКСТ: поток LVGL Task. */
+	  Читаем из конфига (Sns_Cfg_struct.Config_ble.slot).
+	  Маяки (CONNECT_DEV_BEACON) MAC не имеют — только namespace.
+	  КОНТЕКСТ: поток LVGL Task. */
 static void LCD_ConnectMac(uint8_t dev, uint8_t idx, uint8_t *mac)
 {
 	uint8_t s = 0;
-	if(dev == CONNECT_DEV_GAS){
+
+	if (dev == CONNECT_DEV_GAS) {
 		s = 0;
 	}
-	else if(dev == CONNECT_DEV_BRACELET){
+	else if (dev == CONNECT_DEV_BRACELET) {
 		s = 1;
 	}
-	else if(dev == CONNECT_DEV_PPE){
+	else if (dev == CONNECT_DEV_PPE) {
 		s = 2;
+	}
+	else {
+		/* Маяки — только namespace, MAC пустой. */
+		for (uint8_t i = 0u; i < 6u; i++) { mac[i] = 0u; }
+		return;
 	}
 
 	s += idx;
+	if (s >= SNS_BLE_COUNT) {
+		for (uint8_t i = 0u; i < 6u; i++) {
+			mac[i] = 0u;
+		}
+		return;
+	}
 	memcpy(mac, Sns_Cfg_struct.Config_ble.slot[s].mac_addr, 6);
 }
 
@@ -2098,29 +2109,55 @@ void LCD_MacScan(uint8_t *mac)
 
 uint8_t LCD_MacScanGet(uint8_t *mac)
 {
+#if CONFIG_NFS
 	return nfs_vector_get_mac(mac);
+#else
+	(void)mac;
+	return 0u;
+#endif
 }
 
-/* Сохранить MAC в таблицу используемых адресов. ЗАГЛУШКА: таблицы и её
-		 потребителей пока нет (CONFIG_BLE = 0) - когда появится, писать здесь
-		 (MAC-таблица конфигуратора, DevType 2/3/4). КОНТЕКСТ: поток LVGL Task
-		 (Menu_vector, подтверждение в окне MAC). */
+/* Сохранить MAC в таблицу используемых адресов.
+	  dev — тип устройства, idx — строка в списке, mac[6] — считанный MAC.
+	  Маяки (CONNECT_DEV_BEACON) MAC не имеют — только namespace, выходим.
+	  КОНТЕКСТ: поток LVGL Task (Menu_vector, подтверждение в окне MAC). */
 void LCD_MacStore(uint8_t dev, uint8_t idx, const uint8_t mac[6])
 {
 #if CONFIG_NFS
 	uint8_t s = 0;
-	if(dev == CONNECT_DEV_GAS){
+
+	if (dev == CONNECT_DEV_GAS) {
 		s = 0;
 	}
-	else if(dev == CONNECT_DEV_BRACELET){
+	else if (dev == CONNECT_DEV_BRACELET) {
 		s = 1;
 	}
-	else if(dev == CONNECT_DEV_PPE){
+	else if (dev == CONNECT_DEV_PPE) {
 		s = 2;
+	}
+	else {
+		/* Маяки — только namespace, MAC не храним. */
+		return;
 	}
 
 	s += idx;
+	if (s >= SNS_BLE_COUNT) return;
+
+	/* Записываем MAC в конфиг (источник истины). */
 	memcpy(Sns_Cfg_struct.Config_ble.slot[s].mac_addr, mac, 6);
+
+	/* Помечаем таблицу изменённой и запрашиваем сохранение во flash. */
+	if (dev == CONNECT_DEV_GAS) {
+		Ble_Table_SetGA(mac);
+	}
+	else if (dev == CONNECT_DEV_BRACELET) {
+		Ble_Table_SetBracelet(mac);
+	}
+	else if (dev == CONNECT_DEV_PPE) {
+		Ble_Table_SetPPE(idx, mac);
+	}
+//	Ble_Table_Commit();
+	cmd_state.save_config = 1u;
 #else
 	(void)dev;
 	(void)idx;
