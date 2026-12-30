@@ -1519,6 +1519,7 @@ static void menu_navigate(void)
           /* Невалидный (целиком нули/0xFF) MAC не сохраняем. */
           if (mac_is_valid(mac) != 0u){
             LCD_MacStore(menu_status.connect_dev, menu_status.connect_row, mac);
+            menu_status.dirty_data = 1u;
           }
         }
         Menu_GoTo((uint8_t)SCREEN_CONNECT_DEVICE_LIST);

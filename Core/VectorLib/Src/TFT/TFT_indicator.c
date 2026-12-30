@@ -2156,8 +2156,6 @@ void LCD_MacStore(uint8_t dev, uint8_t idx, const uint8_t mac[6])
 	else if (dev == CONNECT_DEV_PPE) {
 		Ble_Table_SetPPE(idx, mac);
 	}
-//	Ble_Table_Commit();
-	cmd_state.save_config = 1u;
 #else
 	(void)dev;
 	(void)idx;
